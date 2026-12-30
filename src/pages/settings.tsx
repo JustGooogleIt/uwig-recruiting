@@ -1,6 +1,6 @@
 import React from 'react';
-import { repo, useApp } from '../app/store';
-import { Button, Chips, Confirm, Field, PageHead, Section, SimTag } from '../ui/kit';
+import { useApp } from '../app/store';
+import { Button, Chips, Field, PageHead, Section } from '../ui/kit';
 import type { Track } from '../domain/types';
 import { TRACKS } from '../domain/types';
 import { tzLabel } from '../domain/time';
@@ -9,13 +9,23 @@ import * as M from '../domain/mutations';
 const ZONES = ['America/Los_Angeles', 'America/Denver', 'America/Chicago', 'America/New_York', 'America/Anchorage', 'Pacific/Honolulu', 'Europe/London', 'Asia/Hong_Kong', 'Asia/Singapore', 'UTC'];
 
 export function SettingsPage() {
-  const { me, act, toast, reset } = useApp();
+  const { me, act, toast, signOut } = useApp();
   const [days, setDays] = React.useState(String(me.followUpDays));
-  const [confirm, setConfirm] = React.useState(false);
+  const [name, setName] = React.useState(me.name);
+  const [year, setYear] = React.useState(me.classYear ? String(me.classYear) : '');
   const [err, setErr] = React.useState('');
   return (
     <div className="page narrow">
       <PageHead title="Settings" sub={`${me.name} · ${me.email}`} />
+      <Section title="Profile" id="st-profile">
+        <div className="form-grid">
+          <Field label="Name" required id="st-name"><input id="st-name" className="input" value={name} onChange={e => setName(e.target.value)} /></Field>
+          <Field label="Class year" id="st-year" hint="Your expected graduation year."><input id="st-year" className="input" type="number" min={2020} max={2040} value={year} onChange={e => setYear(e.target.value)} /></Field>
+          <div className="span-2 row-end"><Button size="sm" variant="primary" disabled={name === me.name && year === (me.classYear ? String(me.classYear) : '')}
+            onClick={() => { if (act((d, a) => M.updateSettings(d, a, { name: name.trim(), classYear: year ? +year : undefined }))) toast({ text: 'Profile saved.' }); }}>Save profile</Button></div>
+        </div>
+        <p className="muted small">Your email and role are managed by exec.</p>
+      </Section>
       <Section title="Preferences" id="st-pref">
         <div className="form-grid">
           <Field label="Display time zone" required id="st-tz" hint="Times are stored exactly and shown in this zone. Date-only deadlines never shift.">
@@ -37,22 +47,11 @@ export function SettingsPage() {
         <p className="muted small">Reminders are in-app only in this release. Mentors and exec aren’t notified about individual actions.</p>
       </Section>
 
-      <Section title="About this prototype" id="st-about">
-        <ul className="sim-list">
-          <li><SimTag>Simulated</SimTag> Sign-in. The persona switcher at the top is a demo control, not authentication. Production uses Supabase Auth; roles are set by exec and enforced by database policies.</li>
-          <li><SimTag>Simulated</SimTag> Screenshot extraction. The sample import returns fixed rows. Production extracts on the server and stores images privately.</li>
-          <li><SimTag>Simulated</SimTag> Permissions. This prototype checks them in the browser. Production enforces them in Postgres row-level security for queries, exports, files and API routes.</li>
-          <li><SimTag>Demo data</SimTag> All people, emails, announcements, deadlines and activity are fictional. Firm names are real.</li>
-          <li>Out of scope: inbox connections, sending email, automatic applications, SWE recruiting, notes, public rankings and calendar sync.</li>
-        </ul>
-        <p className="muted small">Storage: {repo.mode === 'local' ? 'saved in this browser only (local storage).' : 'kept in memory only. Changes are lost when you close the page.'}</p>
+      <Section title="Privacy" id="st-about">
+        <p>Your contacts, applications and activity are visible to you, your assigned mentor and UWIG exec. Other analysts can't see them. Shared firm profiles never show members' personal contacts.</p>
+        <p className="muted small">The app doesn't connect to your email or send anything on your behalf. Out of scope: inbox connections, sending email, automatic applications, SWE recruiting, notes, public rankings and calendar sync.</p>
+        <Button onClick={signOut}>Sign out</Button>
       </Section>
-
-      <Section title="Demo data" id="st-reset">
-        <p>Reset restores the original fictional club data and removes every change made in this browser, for all personas.</p>
-        <Button variant="danger" onClick={() => setConfirm(true)}>Reset demo data</Button>
-      </Section>
-      {confirm && <Confirm title="Reset demo data?" danger confirmLabel="Reset everything" onClose={() => setConfirm(false)} body={<p>All contacts, activity, imports, goals and directory changes you made will be replaced with the original demo data.</p>} onConfirm={reset} />}
     </div>
   );
 }

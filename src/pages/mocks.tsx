@@ -1,6 +1,6 @@
 import React from 'react';
 import { useApp } from '../app/store';
-import { Badge, Button, DemoTag, Empty, Icon, PageHead, SearchInput, Select, StageBadge, Tabs } from '../ui/kit';
+import { Badge, Button, Empty, Icon, PageHead, SearchInput, Select, StageBadge, Tabs } from '../ui/kit';
 import type { MockRequest, MockStatus } from '../domain/types';
 import { INTERVIEW_TYPES, TRACKS } from '../domain/types';
 import { firmName, groupOf, ix, memberName } from '../domain/derive';
@@ -75,7 +75,7 @@ function FindMentor() {
           ))}
         </ul>
       )}
-      <p className="muted small">Scheduling links are <DemoTag>demo links</DemoTag>. There is no calendar integration in the first release.</p>
+      <p className="muted small">Scheduling links are set by each mentor. There is no calendar integration in the first release.</p>
     </>
   );
 }

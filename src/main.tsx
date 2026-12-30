@@ -1,6 +1,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { AppProvider, Page, useApp } from './app/store';
+import { AppProvider, Page, useApp, useBoot } from './app/store';
+import { SignIn, BootScreen } from './pages/signin';
 import { Button, Confirm, Icon } from './ui/kit';
 import { AddApplicationModal, AddContactModal, AddTargetModal, GoalModal, LogActivityModal, MockRequestModal, SubmitFirmModal } from './ui/forms';
 import { Panels } from './ui/panels';
@@ -13,7 +14,6 @@ import { AllGroupsPage, MyGroupPage, WorkspacePage } from './pages/groups';
 import { AdminPage } from './pages/admin';
 import { ImportPage } from './pages/import';
 import { AnnounceModal, BoardPage } from './pages/board';
-import { DEMO_PERSONAS } from './domain/seed';
 import { mentorAnalysts, ownerTasks } from './domain/derive';
 import { todayKey } from './domain/time';
 import logo from './assets/uwig-logo.png';
@@ -30,34 +30,8 @@ const NAV: { id: Page; label: string; icon: string; roles: string[] }[] = [
   { id: 'preferences', label: 'Settings', icon: 'gear', roles: ['analyst', 'mentor', 'exec'] },
 ];
 
-function PersonaSwitcher() {
-  const { db, personaId, setPersona, toast } = useApp();
-  const quick = [
-    { id: DEMO_PERSONAS.analyst, role: 'Analyst' },
-    { id: DEMO_PERSONAS.mentor, role: 'Mentor' },
-    { id: DEMO_PERSONAS.exec, role: 'Exec' },
-  ];
-  const others = db.members.filter(m => !quick.some(q => q.id === m.id));
-  const pick = (id: string) => { setPersona(id); const m = db.members.find(x => x.id === id); toast({ text: `Now viewing as ${m?.name} (${m?.role}). Demo control only.` }); };
-  return (
-    <div className="persona" role="group" aria-label="Demo persona switcher">
-      <span className="persona-label"><Icon name="info" size={13} /> Demo persona <span className="persona-note">not a sign-in</span></span>
-      <div className="persona-quick">
-        {quick.map(q => {
-          const m = db.members.find(x => x.id === q.id)!;
-          return <button key={q.id} className={`persona-btn ${personaId === q.id ? 'on' : ''}`} aria-pressed={personaId === q.id} onClick={() => pick(q.id)}><span>{q.role}</span><small>{m.name}</small></button>;
-        })}
-      </div>
-      <select aria-label="View as another member" className="input input-sm persona-more" value={quick.some(q => q.id === personaId) ? '' : personaId} onChange={e => e.target.value && pick(e.target.value)}>
-        <option value="">Other member…</option>
-        {(['exec', 'mentor', 'analyst'] as const).map(r => <optgroup key={r} label={r[0].toUpperCase() + r.slice(1)}>{others.filter(m => m.role === r).map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</optgroup>)}
-      </select>
-    </div>
-  );
-}
-
 function Shell() {
-  const { db, me, page, go, modal, setModal, toasts, dismiss, viewingId, tz, reset } = useApp();
+  const { db, me, page, go, modal, setModal, toasts, dismiss, viewingId, tz, saving, signOut } = useApp();
   const [navOpen, setNavOpen] = React.useState(false);
   const items = NAV.filter(n => n.roles.includes(me.role));
   const due = ownerTasks(db, me.id).filter(t => t.status === 'open' && t.dueOn <= todayKey(tz)).length;
@@ -90,8 +64,8 @@ function Shell() {
         <div className="brand"><img src={logo} alt="UWIG" /><span>Recruiting</span></div>
         {nav}
         <div className="side-foot">
-          <div className="me"><span className="avatar" aria-hidden="true">{me.name.split(' ').map(s => s[0]).join('')}</span><span><strong>{me.name}</strong><small>{me.role[0].toUpperCase() + me.role.slice(1)}{me.role === 'analyst' ? ` · class of ${me.classYear}` : ''}</small></span></div>
-          <p className="side-note">Prototype with fictional data.</p>
+          <div className="me"><span className="avatar" aria-hidden="true">{me.name.split(' ').map(s => s[0]).join('')}</span><span><strong>{me.name}</strong><small>{me.role[0].toUpperCase() + me.role.slice(1)}{me.role === 'analyst' && me.classYear ? ` · class of ${me.classYear}` : ''}</small></span></div>
+          <button className="side-note link-btn" onClick={signOut}>Sign out</button>
         </div>
       </aside>
       {navOpen && <div className="scrim" onClick={() => setNavOpen(false)} />}
@@ -99,8 +73,7 @@ function Shell() {
         <header className="topbar">
           <button className="icon-btn menu-btn" aria-label="Open navigation" aria-expanded={navOpen} onClick={() => setNavOpen(v => !v)}><Icon name="menu" size={20} /></button>
           <div className="mobile-brand"><img src={logo} alt="UWIG" /></div>
-          <PersonaSwitcher />
-          <Button size="sm" icon="refresh" className="demo-load" onClick={() => setModal({ kind: 'reset' })}>Load demo data</Button>
+          <span className="save-state" role="status" aria-live="polite">{saving ? 'Saving…' : 'All changes saved'}</span>
         </header>
         <main id="main" tabIndex={-1}>
           {current === 'overview' && <Overview />}
@@ -126,8 +99,6 @@ function Shell() {
       {modal?.kind === 'goal' && <GoalModal analystId={modal.analystId} goalId={modal.goalId} />}
       {modal?.kind === 'mock' && <MockRequestModal mentorId={modal.mentorId} />}
       {modal?.kind === 'announce' && <AnnounceModal id={modal.id} />}
-      {modal?.kind === 'reset' && <Confirm title="Load the full demo data?" confirmLabel="Load demo data" onClose={() => setModal(null)}
-        body={<><p>This fills every page with the fictional demo club: about 30 members, mentor groups, contacts, outreach, applications, goals, mock interviews, announcements and the firm directory.</p><p>Anything you added or changed in this browser is replaced. Nothing is sent anywhere.</p></>} onConfirm={reset} />}
       <div className="toasts" aria-live="polite" role="status">
         {toasts.map(t => (
           <div key={t.id} className={`toast ${t.tone === 'error' ? 'error' : ''}`}>
@@ -142,4 +113,11 @@ function Shell() {
   );
 }
 
-createRoot(document.getElementById('root')!).render(<AppProvider><Shell /></AppProvider>);
+function Root() {
+  const { boot, retry } = useBoot();
+  if (boot.kind === 'ready') return <AppProvider initial={boot.db} meId={boot.meId}><Shell /></AppProvider>;
+  if (boot.kind === 'signedOut') return <SignIn />;
+  return <BootScreen boot={boot} retry={retry} />;
+}
+
+createRoot(document.getElementById('root')!).render(<Root />);

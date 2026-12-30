@@ -4,3 +4,4 @@ public/
 *.png
 !src/assets/*.png
 .vercel
+.env.local

@@ -1,8 +1,8 @@
 // Stable identifiers. Production uses Postgres uuid defaults; the prototype uses prefixed random ids.
 let counter = 0;
-export function newId(prefix: string): string {
+export function newId(_prefix: string): string {
   counter = (counter + 1) % 1e6;
-  return `${prefix}_${Date.now().toString(36)}${counter.toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+  return crypto.randomUUID();
 }
 export function nowISO(): string { return new Date().toISOString(); }
 
