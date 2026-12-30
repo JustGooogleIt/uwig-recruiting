@@ -21,17 +21,20 @@ analysts, exec see everyone; only owners write their records; only exec change r
 
 ## Members and sign-in
 
-Exec add members (one at a time or pasted from a spreadsheet) in **Administration → Members and roles**. A member signs
-in with that email (email link, or Google if enabled) and `claim_profile()` links the login to their profile. Emails not
-on the list see "not on the member list". Optional open sign-up: set `app_settings.allowed_email_domain` (e.g. `uw.edu`)
-and anyone with that domain joins as an analyst.
+Members sign in with their UW Google account. Two ways in:
+
+- **Added by exec** in **Administration → Members and roles** (one at a time or pasted from a spreadsheet). Their
+  first sign-in links the login to that profile (`claim_profile()`), with whatever role exec gave them.
+- **Joining on their own**: any account on the allowed domain (`uw.edu`) can join as an analyst by entering the club
+  phrase. The phrase is checked in the database (`join_club()`), is readable only by exec, and is changed in
+  Administration. Ten wrong tries lock that login until exec delete its `join_attempts` row.
 
 ## Configuration
 
 Vercel environment variables:
 
 - `SUPABASE_URL`, `SUPABASE_ANON_KEY` (the publishable key; it is meant to be public, RLS protects the data)
-- `GOOGLE_SIGNIN=1` to show "Continue with Google" (enable the Google provider in Supabase first)
+- `GOOGLE_SIGNIN=1` to show Google sign-in (enable the Google provider in Supabase first); `EMAIL_SIGNIN=1` to also offer email links
 - `SCREENSHOT_IMPORT=1` once screenshot extraction is configured
 
 Supabase dashboard: Authentication → URL Configuration → Site URL = the Vercel URL. For email sign-in, add custom SMTP
@@ -48,4 +51,4 @@ bash tests/run.sh             # resets the local DB, adds test members, runs acc
 ```
 
 `npx tsc -p .` type-checks. Regenerate the firm seed with
-`npx esbuild scripts/gen-firm-seed.ts --bundle --platform=node --format=esm --outfile=/tmp/gen.mjs && node /tmp/gen.mjs`.
+`npx esbuild scripts/gen-firm-seed.ts --bundle --platform=node --format=esm --outfile=/tmp/gen.mjs && node /tmp/gen.mjs` (only for a fresh project; the live directory is managed in Administration).
