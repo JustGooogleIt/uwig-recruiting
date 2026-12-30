@@ -38,4 +38,11 @@ fs.writeFileSync('public/index.html', `<!doctype html><html lang="en"><head><met
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
 <style>[hidden]{display:none!important}body{margin:0}${css}</style></head><body><div id="root"></div>
 <script>${js}</script></body></html>`);
+// Public legal pages (needed for Google sign-in branding); readable without signing in.
+for (const [file, title] of [['privacy', 'Privacy policy'], ['terms', 'Terms of use']]) {
+  const body = fs.readFileSync(`src/legal/${file}.html`, 'utf8');
+  fs.writeFileSync(`public/${file}.html`, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · UWIG Recruiting</title>
+<style>body{font:16px/1.6 Inter,system-ui,-apple-system,Segoe UI,sans-serif;color:#202124;background:#F7F7F5;margin:0}main{max-width:720px;margin:0 auto;padding:32px 20px 64px}header{background:#3F4A52;color:#fff;padding:14px 20px;font-weight:600}header a{color:#fff;text-decoration:none}h1{font-size:28px;margin:0 0 4px}h2{font-size:18px;margin:28px 0 6px}.meta{color:#667085;margin-top:0}a{color:#4B2E83}li{margin:4px 0}footer{margin-top:40px;color:#667085;font-size:14px}</style></head>
+<body><header><a href="/">UWIG Recruiting</a></header><main>${body}<footer><a href="/">Open UWIG Recruiting</a> · <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></footer></main></body></html>`);
+}
 console.log('public/index.html', (fs.statSync('public/index.html').size / 1024) | 0, 'KB');

@@ -12,6 +12,7 @@ function Frame({ children }: { children: React.ReactNode }) {
       <div className="auth-card">
         <div className="auth-brand"><img src={logo} alt="UWIG" /><span>Recruiting</span></div>
         {children}
+        <p className="auth-legal"><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></p>
       </div>
     </div>
   );
@@ -48,7 +49,7 @@ export function SignIn() {
         <form onSubmit={send} className="auth-form">
           {__GOOGLE_SIGNIN__ && <Button variant="primary" className="w-full" onClick={google}>Sign in with your UW Google account</Button>}
           {__GOOGLE_SIGNIN__ && __EMAIL_SIGNIN__ && <div className="auth-or"><span>or</span></div>}
-          {__EMAIL_SIGNIN__ && <><Field label="Email" id="si-email" error={err}>
+          {__EMAIL_SIGNIN__ && <><Field label="Email" required id="si-email" error={err}>
             <input id="si-email" className="input" type="email" autoComplete="email" value={email} onChange={e => { setEmail(e.target.value); setErr(''); }} placeholder="you@uw.edu" />
           </Field>
           <Button type="submit" variant="primary" className="w-full" disabled={state === 'sending'}>{state === 'sending' ? 'Sending…' : 'Email me a sign-in link'}</Button></>}

@@ -513,3 +513,4 @@ select.input { padding-right: 26px; }
 .w-full { width: 100%; justify-content: center; }
 .save-state { margin-left: auto; font-size: 12px; color: var(--muted, #667085); }
 .link-btn { background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-align: left; }
+.auth-legal { margin: 20px 0 0 !important; font-size: 12px; color: var(--muted, #667085); text-align: center; }
