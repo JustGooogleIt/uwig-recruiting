@@ -46,7 +46,7 @@ const PAGES: Page[] = ['overview', 'board', 'recruiting', 'import', 'firms', 'mo
 type Boot =
   | { kind: 'loading' }
   | { kind: 'signedOut' }
-  | { kind: 'noProfile'; email: string }
+  | { kind: 'noProfile'; email: string; domain: string | null }
   | { kind: 'error'; message: string }
   | { kind: 'ready'; db: DB; meId: string };
 
@@ -57,7 +57,11 @@ export function useBoot() {
     try {
       const { data: meId, error } = await supabase.rpc('claim_profile');
       if (error) throw error;
-      if (!meId) { setBoot({ kind: 'noProfile', email: session.user.email ?? '' }); return; }
+      if (!meId) {
+        const { data: st } = await supabase.from('app_settings').select('allowed_email_domain').maybeSingle();
+        setBoot({ kind: 'noProfile', email: session.user.email ?? '', domain: (st?.allowed_email_domain as string | null) ?? null });
+        return;
+      }
       const db = await loadDB();
       setBoot({ kind: 'ready', db, meId: meId as string });
     } catch (e) {

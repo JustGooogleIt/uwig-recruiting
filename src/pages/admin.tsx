@@ -144,6 +144,42 @@ async function downloadBackup() {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
+function JoinSettings() {
+  const { toast } = useApp();
+  const [domain, setDomain] = React.useState('');
+  const [phrase, setPhrase] = React.useState('');
+  const [current, setCurrent] = React.useState<{ domain: string; phrase: string } | null>(null);
+  React.useEffect(() => {
+    Promise.all([supabase.from('app_settings').select('allowed_email_domain').maybeSingle(), supabase.from('join_secret').select('phrase').maybeSingle()])
+      .then(([a, b]) => { const c = { domain: (a.data?.allowed_email_domain as string) ?? '', phrase: (b.data?.phrase as string) ?? '' }; setCurrent(c); setDomain(c.domain); setPhrase(c.phrase); });
+  }, []);
+  if (!current) return null;
+  const save = async () => {
+    const d = domain.trim().replace(/^@/, '').toLowerCase();
+    if (d !== current.domain) {
+      const { error } = await supabase.from('app_settings').update({ allowed_email_domain: d || null }).eq('id', true);
+      if (error) { toast({ text: error.message, tone: 'error' }); return; }
+    }
+    if (phrase.trim() !== current.phrase) {
+      const { error } = await supabase.rpc('set_join_phrase', { new_phrase: phrase });
+      if (error) { toast({ text: error.message, tone: 'error' }); return; }
+    }
+    setCurrent({ domain: d, phrase: phrase.trim() });
+    toast({ text: d ? `Anyone signing in with an @${d} account can join with the phrase.` : 'Joining is invite only.' });
+  };
+  return (
+    <div className="form-grid boxed">
+      <Field label="Who can join on their own" id="js-domain" hint="Accounts with this email domain can join as analysts by entering the club phrase. Leave blank for invite only.">
+        <div className="row-gap"><span>@</span><input id="js-domain" className="input" value={domain} onChange={e => setDomain(e.target.value)} placeholder="uw.edu" /></div>
+      </Field>
+      <Field label="Club phrase" id="js-phrase" hint="Share it at meetings or in the Teams chat. Change it to stop new people joining with the old one; existing members aren't affected.">
+        <input id="js-phrase" className="input" autoComplete="off" value={phrase} onChange={e => setPhrase(e.target.value)} />
+      </Field>
+      <div className="span-2 row-end"><Button size="sm" variant="primary" disabled={domain.trim().replace(/^@/, '').toLowerCase() === current.domain && phrase.trim() === current.phrase} onClick={save}>Save joining rules</Button></div>
+    </div>
+  );
+}
+
 function Members() {
   const { db, act, run, toast, personaId } = useApp();
   const [q, setQ] = React.useState('');
@@ -175,6 +211,7 @@ function Members() {
         <Button size="sm" onClick={() => setBulk(b => (b === null ? '' : null))}>Add from a list</Button>
         <Button size="sm" variant="primary" icon="plus" onClick={() => setAdding(v => !v)}>Add member</Button>
       </div>
+      <JoinSettings />
       {bulk !== null && (
         <div className="form-grid boxed">
           <Field label="Members, one per line" id="nm-bulk" className="span-2" hint="Name, email, and optionally role (analyst, mentor or exec) and class year, separated by commas or tabs. You can paste straight from a spreadsheet. Emails already listed are skipped.">

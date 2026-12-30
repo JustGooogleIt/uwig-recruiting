@@ -1,7 +1,8 @@
 // Builds the production site into public/index.html (React and supabase-js bundled, CSS inline).
 // Config comes from environment variables set in Vercel (or .env.local for local runs):
 //   SUPABASE_URL, SUPABASE_ANON_KEY (the publishable key; safe in the browser, RLS protects data)
-//   GOOGLE_SIGNIN=1       show "Continue with Google" (enable the Google provider in Supabase first)
+//   GOOGLE_SIGNIN=1       show Google sign-in (enable the Google provider in Supabase first)
+//   EMAIL_SIGNIN=1        show email-link sign-in (needs custom SMTP in Supabase)
 //   SCREENSHOT_IMPORT=1   show screenshot import (needs ANTHROPIC_API_KEY on the server)
 import * as esbuild from 'esbuild';
 import fs from 'node:fs';
@@ -25,6 +26,7 @@ const r = await esbuild.build({
     __SUPABASE_URL__: JSON.stringify(url),
     __SUPABASE_ANON_KEY__: JSON.stringify(key),
     __GOOGLE_SIGNIN__: String(flag(process.env.GOOGLE_SIGNIN)),
+    __EMAIL_SIGNIN__: String(flag(process.env.EMAIL_SIGNIN) || !flag(process.env.GOOGLE_SIGNIN)),
     __SCREENSHOT_IMPORT__: String(flag(process.env.SCREENSHOT_IMPORT)),
   },
 });

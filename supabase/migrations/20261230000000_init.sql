@@ -3,8 +3,8 @@
 -- (src/app/sync.ts). Every table has row-level security; the browser is never the only gate.
 --
 -- Identity: a profile row is a club member. Exec create profiles by email; when that person signs in with
--- Supabase Auth, claim_profile() links auth.users.id to the profile (profiles.user_id). Optionally, anyone
--- whose email matches app_settings.allowed_email_domain can join as an analyst.
+-- Supabase Auth, claim_profile() links auth.users.id to the profile (profiles.user_id). Anyone whose email
+-- matches app_settings.allowed_email_domain can also join as an analyst by entering the club phrase (join_club()).
 
 create extension if not exists citext with schema extensions;
 
@@ -26,7 +26,7 @@ create table public.profiles (
 
 create table public.app_settings (
   id boolean primary key default true check (id),
-  allowed_email_domain text            -- e.g. 'uw.edu'; null = invite only
+  allowed_email_domain text            -- e.g. 'uw.edu': those accounts can join with the club phrase; null = invite only
 );
 insert into public.app_settings (id) values (true);
 
@@ -302,28 +302,68 @@ end $$;
 create trigger mocks_guard before update on public.mock_requests for each row execute function public.guard_mock_update();
 
 -- ---------- RPCs ----------
--- Link the signed-in user to their member profile (by verified email), or join as an analyst when the
--- email's domain is allowed. Returns the profile id, or null when the email isn't on the member list.
+-- Link the signed-in user to the member profile exec created for their (verified) email.
+-- Returns the profile id, or null when the email isn't on the member list yet.
 create function public.claim_profile() returns uuid language plpgsql security definer set search_path = public as $$
 declare
   uid uuid := auth.uid();
   em text := lower(coalesce(auth.jwt() ->> 'email', ''));
   pid uuid;
-  dom text;
 begin
   if uid is null or em = '' then return null; end if;
   select id into pid from profiles where user_id = uid;
   if pid is not null then return pid; end if;
   update profiles set user_id = uid where lower(email::text) = em and user_id is null returning id into pid;
+  return pid;
+end $$;
+
+-- Self-service joining: someone whose email domain is allowed (e.g. uw.edu) joins as an analyst by entering the
+-- club phrase that exec share at meetings. The phrase lives only here; members can't read it. Ten wrong tries lock
+-- that login out until exec reset it (delete its join_attempts row).
+create table public.join_secret (id boolean primary key default true check (id), phrase text);
+insert into public.join_secret (id) values (true);
+create table public.join_attempts (user_id uuid primary key references auth.users on delete cascade, failures int not null default 0, last_at timestamptz not null default now());
+alter table public.join_secret enable row level security;
+alter table public.join_attempts enable row level security;
+create policy exec_read_secret on public.join_secret for select to authenticated using ((select is_exec()));
+create policy exec_read_attempts on public.join_attempts for select to authenticated using ((select is_exec()));
+create policy exec_reset_attempts on public.join_attempts for delete to authenticated using ((select is_exec()));
+
+create function public.join_club(phrase text) returns uuid language plpgsql security definer set search_path = public as $$
+declare
+  uid uuid := auth.uid();
+  em text := lower(coalesce(auth.jwt() ->> 'email', ''));
+  nm text := nullif(trim(coalesce(auth.jwt() -> 'user_metadata' ->> 'full_name', auth.jwt() -> 'user_metadata' ->> 'name', '')), '');
+  dom text; secret text; fails int; pid uuid;
+begin
+  if uid is null or em = '' then raise exception 'Sign in first.'; end if;
+  pid := claim_profile();
   if pid is not null then return pid; end if;
   select lower(allowed_email_domain) into dom from app_settings;
-  if dom is not null and dom <> '' and split_part(em, '@', 2) = dom then
-    insert into profiles (user_id, name, email, role)
-    values (uid, initcap(replace(split_part(em, '@', 1), '.', ' ')), em, 'analyst')
-    on conflict (email) do nothing
-    returning id into pid;
+  if dom is null or dom = '' or split_part(em, '@', 2) <> dom then
+    raise exception 'Only @% accounts can join. Ask exec to add you.', coalesce(dom, '(invite only)');
   end if;
+  select failures into fails from join_attempts where user_id = uid;
+  if coalesce(fails, 0) >= 10 then raise exception 'Too many wrong attempts. Ask exec to let you try again.'; end if;
+  select join_secret.phrase into secret from join_secret;
+  if secret is null or lower(trim(phrase)) <> lower(trim(secret)) then
+    insert into join_attempts (user_id, failures) values (uid, 1)
+      on conflict (user_id) do update set failures = join_attempts.failures + 1, last_at = now();
+    return null;   -- wrong phrase (returning, not raising, so the failed attempt is recorded)
+  end if;
+  insert into profiles (user_id, name, email, role)
+  values (uid, coalesce(nm, initcap(replace(split_part(em, '@', 1), '.', ' '))), em, 'analyst')
+  returning id into pid;
+  delete from join_attempts where user_id = uid;
   return pid;
+end $$;
+
+-- Exec change the club phrase.
+create function public.set_join_phrase(new_phrase text) returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not is_exec() then raise exception 'Only exec can change the club phrase.'; end if;
+  if length(trim(coalesce(new_phrase, ''))) < 4 then raise exception 'Use at least 4 characters.'; end if;
+  update join_secret set phrase = trim(new_phrase);
 end $$;
 
 -- Merge a duplicate firm into another. Moves every member's linked records, which exec can't write directly.
@@ -348,6 +388,10 @@ end $$;
 create function public.ping() returns int language sql stable set search_path = '' as $$ select 1 $$;
 
 revoke execute on function public.claim_profile() from anon, public;
+revoke execute on function public.join_club(text) from anon, public;
+revoke execute on function public.set_join_phrase(text) from anon, public;
+grant execute on function public.join_club(text) to authenticated;
+grant execute on function public.set_join_phrase(text) to authenticated;
 revoke execute on function public.merge_firm(uuid, uuid) from anon, public;
 grant execute on function public.claim_profile() to authenticated;
 grant execute on function public.merge_firm(uuid, uuid) to authenticated;

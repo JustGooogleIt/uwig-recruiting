@@ -4,6 +4,7 @@ import { Button, Field, Icon } from '../ui/kit';
 import logo from '../assets/uwig-logo.png';
 
 declare const __GOOGLE_SIGNIN__: boolean;
+declare const __EMAIL_SIGNIN__: boolean;
 
 function Frame({ children }: { children: React.ReactNode }) {
   return (
@@ -45,28 +46,60 @@ export function SignIn() {
         </div>
       ) : (
         <form onSubmit={send} className="auth-form">
-          {__GOOGLE_SIGNIN__ && <><Button className="w-full" onClick={google}>Continue with Google</Button><div className="auth-or"><span>or</span></div></>}
-          <Field label="Email" id="si-email" error={err}>
+          {__GOOGLE_SIGNIN__ && <Button variant="primary" className="w-full" onClick={google}>Sign in with your UW Google account</Button>}
+          {__GOOGLE_SIGNIN__ && __EMAIL_SIGNIN__ && <div className="auth-or"><span>or</span></div>}
+          {__EMAIL_SIGNIN__ && <><Field label="Email" id="si-email" error={err}>
             <input id="si-email" className="input" type="email" autoComplete="email" value={email} onChange={e => { setEmail(e.target.value); setErr(''); }} placeholder="you@uw.edu" />
           </Field>
-          <Button type="submit" variant="primary" className="w-full" disabled={state === 'sending'}>{state === 'sending' ? 'Sending…' : 'Email me a sign-in link'}</Button>
+          <Button type="submit" variant="primary" className="w-full" disabled={state === 'sending'}>{state === 'sending' ? 'Sending…' : 'Email me a sign-in link'}</Button></>}
+          {!__EMAIL_SIGNIN__ && err && <p className="field-error" role="alert">{err}</p>}
         </form>
       )}
     </Frame>
   );
 }
 
-type Boot = { kind: 'loading' } | { kind: 'noProfile'; email: string } | { kind: 'error'; message: string };
+type Boot = { kind: 'loading' } | { kind: 'noProfile'; email: string; domain: string | null } | { kind: 'error'; message: string };
+function Join({ email, domain, retry }: { email: string; domain: string | null; retry: () => void }) {
+  const [phrase, setPhrase] = React.useState('');
+  const [err, setErr] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const canJoin = !!domain && email.toLowerCase().endsWith('@' + domain.toLowerCase());
+  const join = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!phrase.trim()) { setErr('Enter the club phrase.'); return; }
+    setBusy(true); setErr('');
+    const { data, error } = await supabase.rpc('join_club', { phrase });
+    setBusy(false);
+    if (error) { setErr(error.message); return; }
+    if (!data) { setErr("That isn't the club phrase. Check the Teams chat or ask exec."); return; }
+    retry();
+  };
+  if (!canJoin) return (
+    <Frame>
+      <h1>You're not on the member list yet</h1>
+      <p><strong>{email}</strong> isn't a UWIG Recruiting member.{domain ? ` Sign in with your @${domain} account, or ask exec to add this email.` : ' Ask an exec member to add this email in Administration, then sign in again.'}</p>
+      <Button onClick={() => supabase.auth.signOut()}>Use a different account</Button>
+    </Frame>
+  );
+  return (
+    <Frame>
+      <h1>Join UWIG Recruiting</h1>
+      <p>Signed in as <strong>{email}</strong>. Enter the club phrase from our first meeting or the Teams chat.</p>
+      <form onSubmit={join} className="auth-form">
+        <Field label="Club phrase" id="jn-phrase" error={err}>
+          <input id="jn-phrase" className="input" autoComplete="off" value={phrase} onChange={e => { setPhrase(e.target.value); setErr(''); }} />
+        </Field>
+        <Button type="submit" variant="primary" className="w-full" disabled={busy}>{busy ? 'Checking…' : 'Join'}</Button>
+        <Button variant="ghost" className="w-full" onClick={() => supabase.auth.signOut()}>Use a different account</Button>
+      </form>
+    </Frame>
+  );
+}
 export function BootScreen({ boot, retry }: { boot: Boot | { kind: string }; retry: () => void }) {
   if (boot.kind === 'noProfile') {
-    const b = boot as { email: string };
-    return (
-      <Frame>
-        <h1>You're not on the member list yet</h1>
-        <p><strong>{b.email}</strong> isn't a UWIG Recruiting member. Ask an exec member to add this email in Administration, then sign in again.</p>
-        <Button onClick={() => supabase.auth.signOut()}>Sign in with another email</Button>
-      </Frame>
-    );
+    const b = boot as { email: string; domain: string | null };
+    return <Join email={b.email} domain={b.domain} retry={retry} />;
   }
   if (boot.kind === 'error') {
     return (
