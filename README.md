@@ -1,37 +1,54 @@
-# UWIG Recruiting Tracker — prototype
+# UWIG Recruiting
 
-Interactive prototype of the UWIG recruiting platform. All people, emails, announcements, deadlines and activity are fictional. Firm names are real, including about 270 hedge funds and venture/growth firms from the exec firm list (`src/domain/firmList.ts`).
+Recruiting tracker for the University of Washington Investment Group: personal targets, contacts, applications and
+activity for every member; mentor groups and goals; exec administration. Static React app on Vercel, data in Supabase
+(Postgres, Auth, row-level security).
 
-- `dist/uwig-recruiting.html` — the built single-page artifact (React 18 from cdnjs, everything else inline).
-- `npm install && node build.mjs` — rebuilds it. `npx tsc -p .` type-checks.
+## How it fits together
 
-## Structure (built to move to Next.js + Supabase)
+| Path | Role |
+|---|---|
+| `supabase/migrations/` | Schema, row-level security policies, guards and RPCs (`claim_profile`, `merge_firm`), starting firm directory |
+| `src/app/sync.ts` | Loads every row the signed-in member may read; writes each change back as a table-by-table diff |
+| `src/app/store.tsx` | App state, sign-in boot, save queue |
+| `src/domain/` | Domain logic (types, derived views, mutations, permission checks mirrored in the database) |
+| `src/pages`, `src/ui` | React UI |
+| `api/keepalive.js` | Daily Vercel cron so the free Supabase project isn't paused for inactivity |
+| `tests/` | Local end-to-end checks of access rules and main flows |
 
-| Path | Role | Production equivalent |
-|---|---|---|
-| `src/domain/types.ts` | Typed records, one interface per table | Generated Supabase types |
-| `src/domain/derive.ts` | Derived views: stage, follow-ups, goals, analytics | SQL views / RPCs under RLS |
-| `src/domain/mutations.ts` | Every write, with permission checks | Server actions / RPCs |
-| `src/domain/permissions.ts` | Role rules | RLS policies in `docs/schema.sql` |
-| `src/domain/imports.ts` | Import matching, duplicates, CSV parsing | Same code on the server; extraction becomes a server route |
-| `src/domain/seed.ts` | Fictional demo club | Seed script for a staging project |
-| `src/app/store.tsx` | State + `Repository` (localStorage, memory fallback) | Supabase client + server actions |
-| `src/ui`, `src/pages` | React UI | App Router pages and components |
-| `src/shims` | Maps imports to the CDN React global | Delete |
+Access is enforced by Postgres, not the browser: analysts only see their own records, mentors see their assigned
+analysts, exec see everyone; only owners write their records; only exec change roles, groups and the directory.
 
-## What is simulated
+## Members and sign-in
 
-- **Sign-in and roles**: the persona switcher is a demo control. Production uses Supabase Auth; exec controls roles; RLS enforces access.
-- **Screenshot extraction**: returns fixed sample rows. Production uploads to a private bucket, extracts server-side, deletes originals after confirmation, expires abandoned uploads after 24 hours.
-- **Permissions**: checked in the browser here; enforced in Postgres in production.
+Members sign in with their UW Google account. Two ways in:
 
-## Exec features added in round two
+- **Added by exec** in **Administration → Members and roles** (one at a time or pasted from a spreadsheet). Their
+  first sign-in links the login to that profile (`claim_profile()`), with whatever role exec gave them.
+- **Joining on their own**: any account on the allowed domain (`uw.edu`) can join as an analyst by entering the club
+  phrase. The phrase is checked in the database (`join_club()`), is readable only by exec, and is changed in
+  Administration. Ten wrong tries lock that login until exec delete its `join_attempts` row.
 
-- **Announcements**: exec post opportunities and news (often from firms that reach out to the club); members save the contact, add the firm to targets or track an application from the post. No emails or notifications are sent.
-- **Administration**: bulk-add firms from a pasted list (existing names are skipped), expandable mentor groups with move/add/remove, and an exec-only analyst activity ranking. Members never see a leaderboard.
-- **Load demo data**: top-bar button that reloads the full fictional demo club in this browser.
-- Job listings were removed; members find open roles on firm careers pages.
+## Configuration
 
-## Deploy
+Vercel environment variables:
 
-Vercel builds this repo with `npm run build` and serves `public/index.html` (see `vercel.json`). The demo stores data only in each visitor's browser; nothing is shared between people using the link.
+- `SUPABASE_URL`, `SUPABASE_ANON_KEY` (the publishable key; it is meant to be public, RLS protects the data)
+- `GOOGLE_SIGNIN=1` to show Google sign-in (enable the Google provider in Supabase first); `EMAIL_SIGNIN=1` to also offer email links
+- `SCREENSHOT_IMPORT=1` once screenshot extraction is configured
+
+Supabase dashboard: Authentication → URL Configuration → Site URL = the Vercel URL. For email sign-in, add custom SMTP
+(Authentication → Emails); the built-in sender only reaches the Supabase team's own addresses.
+
+## Local development
+
+```bash
+npm ci
+npx supabase start            # needs Docker
+printf 'SUPABASE_URL=http://127.0.0.1:54321\nSUPABASE_ANON_KEY=<publishable key from supabase status>\n' > .env.local
+node build.mjs && (cd public && python3 -m http.server 3000)
+bash tests/run.sh             # resets the local DB, adds test members, runs access-rule and UI checks
+```
+
+`npx tsc -p .` type-checks. Regenerate the firm seed with
+`npx esbuild scripts/gen-firm-seed.ts --bundle --platform=node --format=esm --outfile=/tmp/gen.mjs && node /tmp/gen.mjs` (only for a fresh project; the live directory is managed in Administration).

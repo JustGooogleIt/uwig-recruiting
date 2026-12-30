@@ -1,5 +1,6 @@
 import React from 'react';
 import { useApp } from '../app/store';
+import { loadDB, supabase } from '../app/sync';
 import { Badge, Button, Chips, Col, Confirm, DataTable, Empty, Field, Icon, PageHead, SearchInput, Section, Select, Tabs } from '../ui/kit';
 import type { Firm, FirmType, Member, Role, Track } from '../domain/types';
 import { FIRM_TYPES, TRACKS } from '../domain/types';
@@ -16,7 +17,8 @@ export function AdminPage() {
   const t = (tab as 'directory' | 'members' | 'groups' | 'activity') ?? 'directory';
   return (
     <div className="page">
-      <PageHead title="Administration" sub="Firm directory, membership, mentor groups and analyst activity. Only exec can see this page." />
+      <PageHead title="Administration" sub="Firm directory, membership, mentor groups and analyst activity. Only exec can see this page."
+        actions={<Button icon="file" onClick={downloadBackup} title="The free database plan has no automatic backups. Download one now and then.">Download backup</Button>} />
       <Tabs label="Administration" value={t} onChange={setTab} tabs={[{ id: 'directory', label: 'Directory review', count: pending.length }, { id: 'members', label: 'Members and roles' }, { id: 'groups', label: 'Mentor groups' }, { id: 'activity', label: 'Analyst activity' }]} />
       <div role="tabpanel" aria-labelledby={`tab-${t}`} className="tabpanel">
         {t === 'directory' && <DirectoryQueue />}
@@ -127,16 +129,63 @@ function QueueItem({ f }: { f: Firm }) {
       )}
       {confirm && <Confirm title="Merge these firms?" confirmLabel="Merge firms" onClose={() => setConfirm(false)}
         body={<p>“{f.name}” becomes an alias of <strong>{db.firms.find(x => x.id === into)?.name}</strong>. {linked.targets + linked.contacts + linked.apps} linked records move to it. Nothing is deleted.</p>}
-        onConfirm={() => { if (act((d, a) => M.mergeFirm(d, a, f.id, into))) toast({ text: `Merged “${f.name}” into ${db.firms.find(x => x.id === into)?.name}. Linked records were kept.` }); }} />}
+        onConfirm={() => { if (act((d, a) => M.mergeFirm(d, a, f.id, into), { server: async () => { const { error } = await supabase.rpc('merge_firm', { src: f.id, dst: into }); if (error) throw new Error(error.message); } })) toast({ text: `Merged “${f.name}” into ${db.firms.find(x => x.id === into)?.name}. Linked records were kept.` }); }} />}
     </li>
   );
 }
 
+async function downloadBackup() {
+  const db = await loadDB();
+  const blob = new Blob([JSON.stringify(db, null, 1)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `uwig-recruiting-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+function JoinSettings() {
+  const { toast } = useApp();
+  const [domain, setDomain] = React.useState('');
+  const [phrase, setPhrase] = React.useState('');
+  const [current, setCurrent] = React.useState<{ domain: string; phrase: string } | null>(null);
+  React.useEffect(() => {
+    Promise.all([supabase.from('app_settings').select('allowed_email_domain').maybeSingle(), supabase.from('join_secret').select('phrase').maybeSingle()])
+      .then(([a, b]) => { const c = { domain: (a.data?.allowed_email_domain as string) ?? '', phrase: (b.data?.phrase as string) ?? '' }; setCurrent(c); setDomain(c.domain); setPhrase(c.phrase); });
+  }, []);
+  if (!current) return null;
+  const save = async () => {
+    const d = domain.trim().replace(/^@/, '').toLowerCase();
+    if (d !== current.domain) {
+      const { error } = await supabase.from('app_settings').update({ allowed_email_domain: d || null }).eq('id', true);
+      if (error) { toast({ text: error.message, tone: 'error' }); return; }
+    }
+    if (phrase.trim() !== current.phrase) {
+      const { error } = await supabase.rpc('set_join_phrase', { new_phrase: phrase });
+      if (error) { toast({ text: error.message, tone: 'error' }); return; }
+    }
+    setCurrent({ domain: d, phrase: phrase.trim() });
+    toast({ text: d ? `Anyone signing in with an @${d} account can join with the phrase.` : 'Joining is invite only.' });
+  };
+  return (
+    <div className="form-grid boxed">
+      <Field label="Who can join on their own" id="js-domain" hint="Accounts with this email domain can join as analysts by entering the club phrase. Leave blank for invite only.">
+        <div className="row-gap"><span>@</span><input id="js-domain" className="input" value={domain} onChange={e => setDomain(e.target.value)} placeholder="uw.edu" /></div>
+      </Field>
+      <Field label="Club phrase" id="js-phrase" hint="Share it at meetings or in the Teams chat. Change it to stop new people joining with the old one; existing members aren't affected.">
+        <input id="js-phrase" className="input" autoComplete="off" value={phrase} onChange={e => setPhrase(e.target.value)} />
+      </Field>
+      <div className="span-2 row-end"><Button size="sm" variant="primary" disabled={domain.trim().replace(/^@/, '').toLowerCase() === current.domain && phrase.trim() === current.phrase} onClick={save}>Save joining rules</Button></div>
+    </div>
+  );
+}
+
 function Members() {
-  const { db, act, toast, personaId } = useApp();
+  const { db, act, run, toast, personaId } = useApp();
   const [q, setQ] = React.useState('');
   const [role, setRole] = React.useState('');
   const [adding, setAdding] = React.useState(false);
+  const [bulk, setBulk] = React.useState<string | null>(null);
   const [nm, setNm] = React.useState({ name: '', email: '', role: 'analyst' as Role, classYear: '2029' });
   const rows = db.members.filter(m => (!role || m.role === role) && (!q || m.name.toLowerCase().includes(q.toLowerCase()) || m.email.includes(q.toLowerCase())));
   const groups = db.groups.map(g => ({ value: g.id, label: `${g.name} (${memberName(db, g.mentorId)})` }));
@@ -151,7 +200,7 @@ function Members() {
       <select aria-label={`Group for ${m.name}`} className="input input-sm" value={groupOf(db, m.id)?.id ?? ''} onChange={e => { if (act((d, a) => M.assignAnalyst(d, a, m.id, e.target.value))) toast({ text: `${m.name} assigned to ${db.groups.find(g => g.id === e.target.value)?.name ?? 'no group'}.` }); }}>
         <option value="">Unassigned</option>{groups.map(g => <option key={g.value} value={g.value}>{g.label}</option>)}
       </select>) },
-    { key: 'year', header: 'Class', className: 'num', mobile: 'meta', sort: m => m.classYear, render: m => m.classYear },
+    { key: 'year', header: 'Class', className: 'num', mobile: 'meta', sort: m => m.classYear, render: m => m.classYear ?? '—' },
     { key: 'active', header: 'Status', mobile: 'meta', sort: m => (m.active ? 0 : 1), render: m => m.id === personaId ? <Badge tone="green">Active</Badge> : <button className="linkish small" onClick={() => act((d, a) => M.setActive(d, a, m.id, !m.active))}>{m.active ? 'Active · deactivate' : 'Inactive · reactivate'}</button> },
   ];
   return (
@@ -159,12 +208,27 @@ function Members() {
       <div className="toolbar">
         <SearchInput value={q} onChange={setQ} placeholder="Search members" id="mb-q" />
         <Select ariaLabel="Filter by role" value={role} onChange={setRole} options={[{ value: 'analyst', label: 'Analysts' }, { value: 'mentor', label: 'Mentors' }, { value: 'exec', label: 'Exec' }]} placeholder="All roles" />
+        <Button size="sm" onClick={() => setBulk(b => (b === null ? '' : null))}>Add from a list</Button>
         <Button size="sm" variant="primary" icon="plus" onClick={() => setAdding(v => !v)}>Add member</Button>
       </div>
+      <JoinSettings />
+      {bulk !== null && (
+        <div className="form-grid boxed">
+          <Field label="Members, one per line" id="nm-bulk" className="span-2" hint="Name, email, and optionally role (analyst, mentor or exec) and class year, separated by commas or tabs. You can paste straight from a spreadsheet. Emails already listed are skipped.">
+            <textarea id="nm-bulk" className="input" rows={6} value={bulk} onChange={e => setBulk(e.target.value)} placeholder={'Jordan Lee, jlee@uw.edu, analyst, 2028\nSam Park, spark@uw.edu, mentor'} />
+          </Field>
+          <div className="span-2 row-end"><Button size="sm" onClick={() => setBulk(null)}>Cancel</Button><Button size="sm" variant="primary" disabled={!bulk.trim()} onClick={() => {
+            const r = run((d, a) => M.addMembersBulk(d, a, bulk));
+            if (!r) return;
+            toast({ text: `Added ${r.added.length} member${r.added.length === 1 ? '' : 's'}.${r.skipped.length ? ` ${r.skipped.length} already listed.` : ''}${r.invalid.length ? ` ${r.invalid.length} line${r.invalid.length === 1 ? '' : 's'} had no name or email: ${r.invalid.slice(0, 3).join('; ')}` : ''}`, tone: r.invalid.length ? 'error' : undefined });
+            setBulk(r.invalid.length ? r.invalid.join('\n') : null);
+          }}>Add members</Button></div>
+        </div>
+      )}
       {adding && (
         <div className="form-grid boxed">
           <Field label="Name" required id="nm-name"><input id="nm-name" className="input" value={nm.name} onChange={e => setNm({ ...nm, name: e.target.value })} /></Field>
-          <Field label="Email" required id="nm-email" hint="In production, an invite goes through managed auth. No passwords are stored here."><input id="nm-email" className="input" type="email" value={nm.email} onChange={e => setNm({ ...nm, email: e.target.value })} /></Field>
+          <Field label="Email" required id="nm-email" hint="They sign in with this email. No passwords are stored."><input id="nm-email" className="input" type="email" value={nm.email} onChange={e => setNm({ ...nm, email: e.target.value })} /></Field>
           <Field label="Role" required id="nm-role"><Select id="nm-role" value={nm.role} onChange={v => setNm({ ...nm, role: v })} options={[{ value: 'analyst', label: 'Analyst' }, { value: 'mentor', label: 'Mentor' }, { value: 'exec', label: 'Exec' }]} /></Field>
           <Field label="Class year" required id="nm-year"><input id="nm-year" className="input" type="number" value={nm.classYear} onChange={e => setNm({ ...nm, classYear: e.target.value })} /></Field>
           <div className="span-2 row-end"><Button size="sm" onClick={() => setAdding(false)}>Cancel</Button><Button size="sm" variant="primary" onClick={() => { if (act((d, a) => M.addMember(d, a, { ...nm, classYear: +nm.classYear }))) { setAdding(false); toast({ text: `${nm.name} added. Assign them to a group below.` }); setNm({ name: '', email: '', role: 'analyst', classYear: '2029' }); } }}>Add member</Button></div>

@@ -369,12 +369,32 @@ export function addMember(db: DB, actor: string, m: Pick<Member, 'name' | 'email
   const member: Member = { ...m, id: newId('mem'), tracks: [], timezone: 'America/Los_Angeles', followUpDays: 7, active: true, createdAt: nowISO() };
   return { ...db, members: [...db.members, member] };
 }
+/** Exec paste a roster: one member per line, "Name, email[, role][, class year]". Existing emails are skipped. */
+export function addMembersBulk(db: DB, actor: string, text: string): [DB, { added: string[]; skipped: string[]; invalid: string[] }] {
+  assert(isExec(db, actor), 'Only exec can add members.');
+  const known = new Set(db.members.map(m => m.email.toLowerCase()));
+  const added: string[] = [], skipped: string[] = [], invalid: string[] = [], members: Member[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const parts = line.split(/[,\t]/).map(x => x.trim()).filter(Boolean);
+    if (!parts.length) continue;
+    const email = parts.find(x => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x))?.toLowerCase();
+    const name = parts.find(x => !x.includes('@') && !/^\d{4}$/.test(x) && !/^(analyst|mentor|exec)$/i.test(x));
+    if (!email || !name) { invalid.push(line.trim()); continue; }
+    if (known.has(email)) { skipped.push(email); continue; }
+    const role = (parts.find(x => /^(analyst|mentor|exec)$/i.test(x))?.toLowerCase() ?? 'analyst') as Member['role'];
+    const year = parts.find(x => /^\d{4}$/.test(x));
+    known.add(email); added.push(name);
+    members.push({ id: newId('mem'), name, email, role, classYear: year ? +year : (undefined as unknown as number), tracks: [], timezone: 'America/Los_Angeles', followUpDays: 7, active: true, createdAt: nowISO() });
+  }
+  return [{ ...db, members: [...db.members, ...members] }, { added, skipped, invalid }];
+}
 export function setActive(db: DB, actor: string, memberId: string, active: boolean): DB {
   assert(isExec(db, actor) && memberId !== actor);
   return { ...db, members: replace(db.members, memberId, m => ({ ...m, active })) };
 }
-export function updateSettings(db: DB, actor: string, p: Pick<Patch<Member>, 'timezone' | 'followUpDays' | 'tracks'>): DB {
+export function updateSettings(db: DB, actor: string, p: Pick<Patch<Member>, 'timezone' | 'followUpDays' | 'tracks' | 'name' | 'classYear'>): DB {
   viewer(db, actor);
+  if (p.name !== undefined) assert(p.name.trim().length > 1, 'Enter your name.');
   return { ...db, members: replace(db.members, actor, m => ({ ...m, ...p })) };
 }
 

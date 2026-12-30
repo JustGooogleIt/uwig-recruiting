@@ -8,19 +8,21 @@ import { analyzeRows, CSV_FIELDS, csvToRaw, parseCSV, RawRow, rowBlocking, rowSt
 import { fmtDate, fmtDateTime, todayKey } from '../domain/time';
 import * as M from '../domain/mutations';
 
+declare const __SCREENSHOT_IMPORT__: boolean;
+
 type Stage = { step: 'upload' } | { step: 'review'; source: 'screenshot' | 'csv'; rows: ExtractedRow[]; sample: boolean } | { step: 'done'; result: M.ImportResult };
 
 export function ImportPage() {
   const { tab, setTab } = useApp();
   const [stage, setStage] = React.useState<Stage>({ step: 'upload' });
-  const t = (tab as 'screenshots' | 'csv') ?? 'screenshots';
+  const t = (tab as 'screenshots' | 'csv') ?? (__SCREENSHOT_IMPORT__ ? 'screenshots' : 'csv');
   return (
     <div className="page">
       <PageHead title="Import activity" sub="Log many activities at once from screenshots of your email or from a spreadsheet. Nothing is saved until you confirm." />
       {stage.step === 'upload' && <>
         <Tabs label="Import source" value={t} onChange={setTab} tabs={[{ id: 'screenshots', label: 'Screenshots' }, { id: 'csv', label: 'CSV file' }]} />
         <div role="tabpanel" aria-labelledby={`tab-${t}`} className="tabpanel">
-          {t === 'screenshots' ? <ScreenshotUpload onRows={(rows, sample) => setStage({ step: 'review', source: 'screenshot', rows, sample })} /> : <CsvUpload onRows={rows => setStage({ step: 'review', source: 'csv', rows, sample: false })} />}
+          {t === 'screenshots' && !__SCREENSHOT_IMPORT__ ? <ScreenshotsSoon onCsv={() => setTab('csv')} /> : t === 'screenshots' ? <ScreenshotUpload onRows={(rows, sample) => setStage({ step: 'review', source: 'screenshot', rows, sample })} /> : <CsvUpload onRows={rows => setStage({ step: 'review', source: 'csv', rows, sample: false })} />}
         </div>
       </>}
       {stage.step === 'review' && <Review source={stage.source} initial={stage.rows} sample={stage.sample} onCancel={() => setStage({ step: 'upload' })} onDone={result => setStage({ step: 'done', result })} />}
@@ -31,6 +33,15 @@ export function ImportPage() {
 }
 
 // ---------------- Screenshots ----------------
+function ScreenshotsSoon({ onCsv }: { onCsv: () => void }) {
+  return (
+    <Empty title="Screenshot import isn't switched on yet" icon="upload"
+      action={<Button variant="primary" onClick={onCsv}>Import a CSV file</Button>}>
+      Reading screenshots needs a server-side AI key, which the club hasn't set up yet. You can import a CSV file or log activity one at a time in the meantime.
+    </Empty>
+  );
+}
+
 function ScreenshotUpload({ onRows }: { onRows: (rows: ExtractedRow[], sample: boolean) => void }) {
   const { db, personaId, tz, toast } = useApp();
   const [files, setFiles] = React.useState<{ name: string; url: string }[]>([]);

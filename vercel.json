@@ -2,5 +2,7 @@
   "buildCommand": "npm run build",
   "outputDirectory": "public",
   "installCommand": "npm ci",
-  "framework": null
+  "framework": null,
+  "cleanUrls": true,
+  "crons": [{ "path": "/api/keepalive", "schedule": "0 15 * * *" }]
 }
