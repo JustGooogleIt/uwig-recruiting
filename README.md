@@ -32,12 +32,15 @@ Members sign in with their UW Google account. Two ways in:
 
 ## ATP admissions
 
-Applicants open `/apply`, sign in with a UW account and submit answers plus a PDF résumé (3 MB, private `atp-resumes`
+Applicants open `/apply`, sign in with a UW account and submit answers plus a PDF résumé (5 MB, private `atp-resumes`
 bucket). They never get a member profile, so every other table stays closed to them. Exec run the cycle from
 **ATP Applicants**. **Leads** (any number, all with the same access; chosen when creating the cycle or in Setup) run every step below. Other exec
 are **readers**: they get their own list and, once a round closes, its results.
 
-1. **Setup**: dates, class size, readers, rubric, questions, booking link. Publish.
+1. **Setup draft**: dates, class size, the form (written questions, PDF uploads such as a case study with instructions,
+   résumé on or off), scoring categories and weights for every round, leads and readers. Until it's published every exec can
+   read it, comment and sign off; saving a change resets sign-offs. Questions lock at the first application, a round's
+   scoring at its first score, dates once reading lists are planned.
 2. After the deadline, **Overview → Plan reading lists**: two readers each, equal loads, pairs rotated. Check or move
    people, then **Release**. Readers see nothing before that.
 3. **My reads**: score each category 1–10 against written anchors.

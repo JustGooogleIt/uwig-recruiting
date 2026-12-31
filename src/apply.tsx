@@ -20,8 +20,11 @@ const api: ApplyApi = {
   async signInEmail(email) { returnToApply.set(); check((await supabase.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + '/' } })).error); },
   async signOut() { await supabase.auth.signOut({ scope: 'local' }); },
   async mine(cycle) { const { data, error } = await supabase.rpc('atp_my_application', { cycle }); check(error); return data as MyApplication | null; },
-  async submit(cycle, userId, payload, resume) {
-    if (resume) { const { error } = await supabase.storage.from('atp-resumes').upload(`${userId}/${cycle}.pdf`, resume, { upsert: true, contentType: 'application/pdf' }); if (error) throw new Error(/row-level|policy/i.test(error.message) ? 'Applications have closed.' : `Your résumé didn't upload: ${error.message}.`); }
+  async submit(cycle, userId, payload, files) {
+    for (const [k, f] of Object.entries(files)) {
+      const { error } = await supabase.storage.from('atp-resumes').upload(`${userId}/${cycle}${k === 'resume' ? '' : '-' + k}.pdf`, f, { upsert: true, contentType: 'application/pdf' });
+      if (error) throw new Error(/row-level|policy/i.test(error.message) ? 'Applications have closed.' : `${f.name} didn't upload: ${error.message}.`);
+    }
     check((await supabase.rpc('atp_submit', { cycle, payload })).error);
   },
 };

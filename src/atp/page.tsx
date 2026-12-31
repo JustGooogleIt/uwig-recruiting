@@ -46,11 +46,14 @@ export function ApplicantsPage({ api }: { api: AtpApi }) {
   const activeLeads = db.members.filter(m => cycle.leadIds.includes(m.id) && m.role === 'exec' && m.active !== false);
   const lead = cycle.leadIds.includes(me.id) || !activeLeads.length;
   const mine = cycle.released ? snap.assignments.filter(a => a.reviewerId === me.id && a.round === r && !a.recused && !a.submittedAt && snap.applicants.find(p => p.id === a.applicantId)?.outcome === 'active').length : 0;
+  // Until it's published, the setup is a draft every exec can read, comment on and sign off.
+  const draft = !cycle.published && r === 'application' && !snap.applicants.length;
   const tabs = [
-    ...(lead ? [{ id: 'overview', label: 'Overview' }] : []),
-    { id: 'score', label: r === 'application' || r === 'done' ? 'My reads' : 'Interviews', count: mine || undefined },
-    { id: 'ranking', label: lead ? 'Ranking' : 'Results' },
-    ...(lead ? [{ id: 'emails', label: 'Emails', count: pendingBatches(snap).length || undefined }, { id: 'setup', label: 'Setup' }] : [])];
+    ...(lead && !draft ? [{ id: 'overview', label: 'Overview' }] : []),
+    ...(draft ? [{ id: 'setup', label: 'Setup draft', count: snap.comments.filter(c => !c.resolved).length || undefined }] : []),
+    ...(draft ? [] : [{ id: 'score', label: r === 'application' || r === 'done' ? 'My reads' : 'Interviews', count: mine || undefined },
+    { id: 'ranking', label: lead ? 'Ranking' : 'Results' }]),
+    ...(lead && !draft ? [{ id: 'emails', label: 'Emails', count: pendingBatches(snap).length || undefined }, { id: 'setup', label: 'Setup' }] : [])];
   const tab = tabs.some(t => t.id === appTab) ? appTab! : tabs[0].id;
   return (
     <AtpContext.Provider value={{ lead, api, snap, cycle, busy, run, refresh, open: setOpenId, tab, setTab }}>

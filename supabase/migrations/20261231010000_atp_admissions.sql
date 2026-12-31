@@ -24,7 +24,10 @@ create table public.atp_cycles (
   lead_ids uuid[] not null default array[public.me()] check (cardinality(lead_ids) >= 1 and array_position(lead_ids, null) is null),
   deleting boolean not null default false,
   released boolean not null default false,   -- readers can see and score the current round's lists
-  questions jsonb not null,             -- [{id, label, help, maxWords, required, criterion}]
+  -- [{id, type: 'text'|'file', label, help, link, maxWords, required, criterion}]; 'file' asks for a PDF, e.g. a case study
+  questions jsonb not null,
+  resume text not null default 'required' check (resume in ('required', 'optional', 'off')),
+  rev int not null default 1,           -- goes up with every setup change: catches two leads saving at once, and resets sign-offs
   rubric jsonb not null,                -- {application|technical|behavioral: [{key, label, hint, weight, anchors[5]}]}
   round_weights jsonb not null default '{"application":1,"technical":1,"behavioral":1}',
   adjust_readers boolean not null default false,
@@ -85,6 +88,25 @@ create index on public.atp_decisions (cycle_id);
 create index on public.atp_decisions (applicant_id);
 create index on public.atp_decisions (decided_by);
 
+-- While a cycle is a draft, every exec can comment on the setup and sign off on it. A sign-off counts only for the
+-- version (rev) the person looked at.
+create table public.atp_comments (
+  id uuid primary key default gen_random_uuid(),
+  cycle_id uuid not null references public.atp_cycles on delete cascade,
+  section text not null check (section in ('dates', 'application', 'scoring', 'people')),
+  body text not null check (length(trim(body)) between 1 and 2000),
+  author_id uuid references public.profiles on delete set null default public.me(),
+  resolved boolean not null default false, created_at timestamptz not null default now()
+);
+create table public.atp_approvals (
+  cycle_id uuid not null references public.atp_cycles on delete cascade,
+  member_id uuid not null references public.profiles on delete cascade default public.me(),
+  rev int not null, created_at timestamptz not null default now(), primary key (cycle_id, member_id)
+);
+create index on public.atp_comments (cycle_id);
+create index on public.atp_comments (author_id);
+create index on public.atp_approvals (member_id);
+
 -- ---------- Helpers ----------
 -- Someone still owes a score for this applicant in this round (so nobody else's score may be shown yet).
 create function public.atp_pending(applicant uuid, rnd text) returns boolean language sql stable security definer set search_path = public as $$
@@ -113,10 +135,12 @@ create function public.atp_applicant_email() returns text language sql stable se
   select lower(auth.jwt() ->> 'email') from app_settings
   where auth.uid() is not null and allowed_email_domain is not null and allowed_email_domain <> ''
     and split_part(lower(auth.jwt() ->> 'email'), '@', 2) = lower(allowed_email_domain) $$;
--- Résumé objects are named <auth user id>/<cycle id>.pdf and can be written only while that cycle accepts applications.
+-- Applicant files are named <auth user id>/<cycle id>.pdf (résumé) or <auth user id>/<cycle id>-<question id>.pdf, and
+-- can be written only while that cycle accepts applications.
 create function public.atp_can_upload(object_name text) returns boolean language sql stable security definer set search_path = public as $$
   select atp_applicant_email() is not null and exists (select 1 from atp_cycles c
-    where object_name = auth.uid()::text || '/' || c.id::text || '.pdf'
+    where (object_name = auth.uid()::text || '/' || c.id::text || '.pdf' and c.resume <> 'off'
+        or exists (select 1 from jsonb_array_elements(c.questions) q where q ->> 'type' = 'file' and object_name = auth.uid()::text || '/' || c.id::text || '-' || (q ->> 'id') || '.pdf'))
       and c.published and c.round = 'application' and now() between c.opens_at and c.closes_at) $$;
 
 -- Note files are named <assignment id>/<file id>.<ext>. The author can add and remove them while the round is open.
@@ -136,6 +160,16 @@ alter table public.atp_assignments enable row level security;
 alter table public.atp_scores enable row level security;
 alter table public.atp_decisions enable row level security;
 alter table public.atp_files enable row level security;
+alter table public.atp_comments enable row level security;
+alter table public.atp_approvals enable row level security;
+create policy exec_read on public.atp_comments for select to authenticated using ((select is_exec()));
+create policy exec_add on public.atp_comments for insert to authenticated with check ((select is_exec()) and author_id = (select me()));
+create policy resolve on public.atp_comments for update to authenticated using ((select is_exec()) and (author_id = (select me()) or atp_is_lead(cycle_id))) with check ((select is_exec()));
+create policy author_remove on public.atp_comments for delete to authenticated using ((select is_exec()) and author_id = (select me()));
+create policy exec_read on public.atp_approvals for select to authenticated using ((select is_exec()));
+create policy own_add on public.atp_approvals for insert to authenticated with check ((select is_exec()) and member_id = (select me()));
+create policy own_update on public.atp_approvals for update to authenticated using ((select is_exec()) and member_id = (select me())) with check (member_id = (select me()));
+create policy own_remove on public.atp_approvals for delete to authenticated using ((select is_exec()) and member_id = (select me()));
 create policy exec_read on public.atp_cycles for select to authenticated using ((select is_exec()));
 create policy exec_create on public.atp_cycles for insert to authenticated with check ((select is_exec()) and (select me()) = any (lead_ids));
 create policy lead_update on public.atp_cycles for update to authenticated using (atp_is_lead(id)) with check ((select is_exec()));
@@ -151,18 +185,34 @@ create policy author_remove on public.atp_files for delete to authenticated usin
 create policy exec_read on public.atp_decisions for select to authenticated using ((select is_exec()));
 
 -- Column-level grants: rounds, outcomes, assignments, scores and decisions change only through the functions below.
-revoke all on public.atp_cycles, public.atp_applicants, public.atp_assignments, public.atp_scores, public.atp_decisions, public.atp_files from anon, authenticated;
+revoke all on public.atp_cycles, public.atp_applicants, public.atp_assignments, public.atp_scores, public.atp_decisions, public.atp_files, public.atp_comments, public.atp_approvals from anon, authenticated;
 grant select, delete on public.atp_cycles, public.atp_applicants to authenticated;
+grant select, delete, insert (id, cycle_id, section, body), update (resolved) on public.atp_comments to authenticated;
+grant select, delete, insert (cycle_id, member_id, rev), update (cycle_id, member_id, rev) on public.atp_approvals to authenticated;
 grant select, delete, insert (id, assignment_id, path, name, size) on public.atp_files to authenticated;
 grant select on public.atp_assignments, public.atp_scores, public.atp_decisions to authenticated;
-grant insert (id, name, opens_at, closes_at, target_size, reviewer_ids, lead_ids, questions, rubric, round_weights, adjust_readers, booking_url, emails) on public.atp_cycles to authenticated;
-grant update (name, opens_at, closes_at, published, target_size, reviewer_ids, lead_ids, questions, rubric, round_weights, adjust_readers, booking_url, emails) on public.atp_cycles to authenticated;
+grant insert (id, name, opens_at, closes_at, target_size, reviewer_ids, lead_ids, questions, resume, rubric, round_weights, adjust_readers, booking_url, emails) on public.atp_cycles to authenticated;
+grant update (name, opens_at, closes_at, published, target_size, reviewer_ids, lead_ids, questions, resume, rubric, round_weights, adjust_readers, booking_url, emails) on public.atp_cycles to authenticated;
 grant update (technical_at, behavioral_at) on public.atp_applicants to authenticated;
 
 -- The rules of a round can't change after someone has scored under them.
 create function public.guard_atp_cycle() returns trigger language plpgsql security definer set search_path = public as $$
 declare r text;
 begin
+  -- Question ids become part of file names, so keep them plain.
+  if exists (select 1 from jsonb_array_elements(new.questions) q where coalesce(q ->> 'id', '') !~ '^[a-z0-9]{1,40}$')
+     or (select count(*) <> count(distinct q ->> 'id') from jsonb_array_elements(new.questions) q) then raise exception 'A question is missing its id. Remove it and add it again.'; end if;
+  foreach r in array array['application', 'technical', 'behavioral'] loop
+    if coalesce(jsonb_array_length(new.rubric -> r), 0) = 0 or exists (select 1 from jsonb_array_elements(new.rubric -> r) k
+        where trim(coalesce(k ->> 'label', '')) = '' or coalesce(k ->> 'key', '') = '' or coalesce((k ->> 'weight')::numeric, 0) <= 0)
+      or (select count(*) <> count(distinct k ->> 'key') from jsonb_array_elements(new.rubric -> r) k) then
+      raise exception 'Every round needs at least one scoring category, and each needs a name and a weight.';
+    end if;
+  end loop;
+  if new.published and (jsonb_array_length(new.questions) = 0 and new.resume = 'off' or exists (select 1 from jsonb_array_elements(new.questions) q where trim(coalesce(q ->> 'label', '')) = '')) then
+    raise exception 'Ask for at least one thing, and give every question a title, before publishing.';
+  end if;
+  if tg_op = 'INSERT' then return new; end if;
   foreach r in array array['application', 'technical', 'behavioral'] loop
     if new.rubric -> r is distinct from old.rubric -> r and exists (select 1 from atp_assignments a join atp_applicants p on p.id = a.applicant_id
         where p.cycle_id = old.id and a.round = r and a.submitted_at is not null) then
@@ -172,19 +222,23 @@ begin
   if (new.round_weights is distinct from old.round_weights or new.adjust_readers <> old.adjust_readers) and old.round <> 'application' then
     raise exception 'Round weights and reader correction are locked after the first cut.';
   end if;
-  if new.questions is distinct from old.questions and exists (select 1 from atp_applicants where cycle_id = old.id and source = 'form') then
+  if (new.questions, new.resume) is distinct from (old.questions, old.resume) and exists (select 1 from atp_applicants where cycle_id = old.id and source = 'form') then
     raise exception 'Questions are locked because people have already applied.';
   end if;
   if (new.opens_at, new.closes_at) is distinct from (old.opens_at, old.closes_at) and exists (select 1 from atp_assignments a join atp_applicants p on p.id = a.applicant_id where p.cycle_id = old.id) then
     raise exception 'Dates are locked because reading has started.';
   end if;
+  if (new.name, new.opens_at, new.closes_at, new.target_size, new.questions, new.resume, new.rubric, new.round_weights, new.reviewer_ids, new.lead_ids)
+    is distinct from (old.name, old.opens_at, old.closes_at, old.target_size, old.questions, old.resume, old.rubric, old.round_weights, old.reviewer_ids, old.lead_ids) then new.rev := old.rev + 1; end if;
   return new;
 end $$;
-create trigger atp_cycle_guard before update on public.atp_cycles for each row execute function public.guard_atp_cycle();
+create trigger atp_cycle_guard before insert or update on public.atp_cycles for each row execute function public.guard_atp_cycle();
 
 -- ---------- Applicant functions ----------
 create function public.atp_open_cycle() returns jsonb language sql stable security definer set search_path = public as $$
-  select jsonb_build_object('id', id, 'name', name, 'opensAt', opens_at, 'closesAt', closes_at, 'questions', questions,
+  select jsonb_build_object('id', id, 'name', name, 'opensAt', opens_at, 'closesAt', closes_at, 'questions', questions, 'resume', resume,
+    -- Category names only. Descriptions, weights and interview questions stay with exec.
+    'criteria', (select coalesce(jsonb_agg(k ->> 'label'), '[]') from jsonb_array_elements(rubric -> 'application') k),
     'accepting', round = 'application' and now() between opens_at and closes_at, 'domain', (select allowed_email_domain from app_settings))
   from atp_cycles where published order by opens_at desc limit 1 $$;
 
@@ -211,12 +265,22 @@ begin
   yr := (payload ->> 'classYear')::int;
   if li is not null and (length(li) > 300 or li !~* '^https://([a-z]+\.)?linkedin\.com/') then raise exception 'LinkedIn should be a full https://www.linkedin.com/ link.'; end if;
   for q in select * from jsonb_array_elements(c.questions) loop
+    if q ->> 'type' = 'file' then
+      -- The answer to a file question is the file itself; the browser can't name some other one.
+      v := auth.uid()::text || '/' || cycle::text || '-' || (q ->> 'id') || '.pdf';
+      if exists (select 1 from storage.objects where bucket_id = 'atp-resumes' and name = v) then clean := clean || jsonb_build_object(q ->> 'id', v);
+      elsif coalesce((q ->> 'required')::boolean, true) then raise exception 'Upload a PDF for "%".', q ->> 'label'; end if;
+      continue;
+    end if;
     v := trim(coalesce(payload -> 'answers' ->> (q ->> 'id'), ''));
     if v = '' and coalesce((q ->> 'required')::boolean, true) then raise exception 'Answer every required question.'; end if;
     if length(v) > coalesce((q ->> 'maxWords')::int, 200) * 12 then raise exception 'One of your answers is too long.'; end if;
     clean := clean || jsonb_build_object(q ->> 'id', v);
   end loop;
-  if not exists (select 1 from storage.objects where bucket_id = 'atp-resumes' and name = path) then raise exception 'Upload your résumé as a PDF.'; end if;
+  if c.resume = 'off' or not exists (select 1 from storage.objects where bucket_id = 'atp-resumes' and name = path) then
+    if c.resume = 'required' then raise exception 'Upload your résumé as a PDF.'; end if;
+    path := null;
+  end if;
   insert into atp_applicants as t (cycle_id, user_id, name, email, class_year, major, linkedin, resume_path, answers, source)
   values (cycle, uid, nm, em, yr, mj, li, path, clean, 'form')
   on conflict (cycle_id, email) do update set user_id = uid, name = nm, class_year = yr, major = mj, linkedin = li, resume_path = path,
@@ -301,7 +365,7 @@ begin
   perform atp_require_lead(cycle);
   update atp_cycles set deleting = true, published = false where id = cycle;
   return jsonb_build_object(
-    'resumes', (select coalesce(jsonb_agg(resume_path), '[]') from atp_applicants where cycle_id = cycle and resume_path is not null),
+    'resumes', (select coalesce(jsonb_agg(o.name), '[]') from storage.objects o where o.bucket_id = 'atp-resumes' and split_part(o.name, '/', 2) like cycle::text || '%'),
     'notes', (select coalesce(jsonb_agg(f.path), '[]') from atp_files f join atp_assignments a on a.id = f.assignment_id join atp_applicants p on p.id = a.applicant_id where p.cycle_id = cycle));
 end $$;
 
@@ -486,9 +550,9 @@ begin
 end $$;
 grant execute on function public.atp_open_cycle() to anon;
 
--- ---------- Résumé files (private bucket, PDF only, 3 MB) ----------
+-- ---------- Résumés and other applicant PDFs (private bucket, 5 MB each) ----------
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-values ('atp-resumes', 'atp-resumes', false, 3145728, '{application/pdf}') on conflict (id) do nothing;
+values ('atp-resumes', 'atp-resumes', false, 5242880, '{application/pdf}') on conflict (id) do nothing;
 create policy atp_resume_insert on storage.objects for insert to authenticated with check (bucket_id = 'atp-resumes' and public.atp_can_upload(name));
 create policy atp_resume_update on storage.objects for update to authenticated using (bucket_id = 'atp-resumes' and public.atp_can_upload(name)) with check (bucket_id = 'atp-resumes' and public.atp_can_upload(name));
 create policy atp_resume_read on storage.objects for select to authenticated using (bucket_id = 'atp-resumes' and ((storage.foldername(name))[1] = (select auth.uid())::text or (select public.is_exec())));

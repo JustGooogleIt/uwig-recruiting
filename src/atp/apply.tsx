@@ -11,12 +11,13 @@ export interface ApplyApi {
   user(cb: (u: { id: string; email: string; name: string } | null) => void): () => void;
   signIn(domain: string): Promise<void>; signInEmail(email: string): Promise<void>; signOut(): Promise<void>;
   mine(cycleId: string): Promise<MyApplication | null>;
-  submit(cycleId: string, userId: string, p: SubmitPayload, resume: File | null): Promise<void>;
+  /** `files` holds newly chosen PDFs: 'resume', or a question id. */
+  submit(cycleId: string, userId: string, p: SubmitPayload, files: Record<string, File>): Promise<void>;
 }
 type User = { id: string; email: string; name: string };
 const when = (iso: string) => new Date(iso).toLocaleString('en-US', { weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles' }) + ' PT';
 const msg = (e: unknown) => e instanceof Error ? e.message : 'Something went wrong. Try again.';
-const MAX = 3 * 1024 * 1024;
+const MAX = 5 * 1024 * 1024;
 
 export function ApplyPage({ api }: { api: ApplyApi }) {
   const [cycle, setCycle] = React.useState<OpenCycle | null | undefined>(), [user, setUser] = React.useState<User | null | undefined>(), [mine, setMine] = React.useState<MyApplication | null | undefined>();
@@ -43,9 +44,9 @@ export function ApplyPage({ api }: { api: ApplyApi }) {
       {cycle && <p className="ap-due">{cycle.name}{cycle.accepting && <> <span>Apply by {when(cycle.closesAt)}</span></>}</p>}</div></header>
     <div className="ap-in ap-body"><main id="main">{main}</main>
       <aside><h2>How we choose</h2><p>At least two exec members score every application separately. They can't see each other's scores until both are finished.</p>
-        <ul><li>What you've done, for your year</li><li>How you think about investing</li><li>Whether you have time to commit</li><li>How much ATP can teach you</li></ul>
-        <p>You don't need finance experience. A beginner who knows what they want to learn can beat a polished résumé.</p>
-        <h2>What happens next</h2><ol><li>Application</li><li>20-minute technical interview</li><li>20-minute behavioral interview</li><li>Decision by email</li></ol></aside></div>
+        {!!cycle?.criteria.length && <><p>They look at:</p><ul>{cycle.criteria.map(c => <li key={c}>{c}</li>)}</ul></>}
+        <p>You don't need finance experience to apply.</p>
+        <h2>What happens next</h2><ol><li>Application</li><li>Technical interview</li><li>Behavioral interview</li><li>Decision by email</li></ol></aside></div>
     <footer className="ap-in">{user && <><span>Signed in as {user.email}</span> <button className="linkish" onClick={() => api.signOut()}>Sign out</button> · </>}<a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/">Member sign-in</a></footer>
   </div>;
 }
@@ -65,22 +66,25 @@ function Form({ api, cycle, user, mine, onDone, onCancel }: { api: ApplyApi; cyc
     const base: SubmitPayload = { name: mine?.name ?? user.name, classYear: mine ? String(mine.classYear) : '', major: mine?.major ?? '', linkedin: mine?.linkedin ?? '', answers: mine?.answers ?? {} };
     try { const d = JSON.parse(localStorage.getItem(key) ?? 'null'); return d && typeof d === 'object' ? { ...base, ...d, answers: { ...base.answers, ...d.answers } } : base; } catch { return base; }
   });
-  const [file, setFile] = React.useState<File | null>(null), [errs, setErrs] = React.useState<Record<string, string>>({}), [busy, setBusy] = React.useState(false), [fail, setFail] = React.useState('');
+  const [files, setFiles] = React.useState<Record<string, File>>({}), [errs, setErrs] = React.useState<Record<string, string>>({}), [busy, setBusy] = React.useState(false), [fail, setFail] = React.useState('');
   const touched = React.useRef(false);
   React.useEffect(() => { if (!touched.current) return; const t = setTimeout(() => { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* private browsing */ } }, 400); return () => clearTimeout(t); }, [v, key]);
   const set = (p: Partial<SubmitPayload>) => { touched.current = true; setV(x => ({ ...x, ...p })); };
   const clear = (k: string) => setErrs(({ [k]: _, ...r }) => r);
   const y0 = new Date().getFullYear(), years = Array.from({ length: 6 }, (_, i) => String(y0 + i));
-  const pick = (f?: File) => { if (!f) return; if (f.type !== 'application/pdf' && !/\.pdf$/i.test(f.name)) { setErrs(e => ({ ...e, resume: 'Upload a PDF.' })); return; } if (f.size > MAX) { setErrs(e => ({ ...e, resume: 'That file is over 3 MB. Export a smaller PDF.' })); return; } clear('resume'); setFile(f); };
+  const pick = (k: string, f?: File) => { if (!f) return; const id = k === 'resume' ? k : 'q-' + k;
+    if (f.type !== 'application/pdf' && !/\.pdf$/i.test(f.name)) { setErrs(e => ({ ...e, [id]: 'Upload a PDF.' })); return; }
+    if (f.size > MAX) { setErrs(e => ({ ...e, [id]: 'That file is over 5 MB. Export a smaller PDF.' })); return; }
+    clear(id); setFiles(x => ({ ...x, [k]: f })); };
   const submit = async (e: React.FormEvent) => {
     e.preventDefault(); const x: Record<string, string> = {};
     if (!v.name.trim()) x.name = 'Enter your full name.'; if (!v.classYear) x.classYear = 'Choose a year.'; if (!v.major.trim()) x.major = 'Enter your major or intended major.';
     if (v.linkedin.trim() && !/^https:\/\/([a-z]+\.)?linkedin\.com\//i.test(v.linkedin.trim())) x.linkedin = 'Paste the full link, starting with https://www.linkedin.com/';
-    for (const q of cycle.questions) { const a = (v.answers[q.id] ?? '').trim(), n = wordCount(a); if (q.required && !a) x['q-' + q.id] = 'Answer this question.'; else if (n > q.maxWords) x['q-' + q.id] = `Cut ${n - q.maxWords} ${n - q.maxWords === 1 ? 'word' : 'words'}.`; }
-    if (!file && !mine?.hasResume) x.resume = 'Upload your résumé.';
+    for (const q of cycle.questions) { if (q.type === 'file') { if (q.required && !files[q.id] && !mine?.answers[q.id]) x['q-' + q.id] = 'Upload your PDF.'; continue; } const a = (v.answers[q.id] ?? '').trim(), n = wordCount(a); if (q.required && !a) x['q-' + q.id] = 'Answer this question.'; else if (n > q.maxWords) x['q-' + q.id] = `Cut ${n - q.maxWords} ${n - q.maxWords === 1 ? 'word' : 'words'}.`; }
+    if (cycle.resume === 'required' && !files.resume && !mine?.hasResume) x.resume = 'Upload your résumé.';
     setErrs(x); const first = Object.keys(x)[0]; if (first) { document.getElementById('ap-' + first)?.focus(); return; }
     setBusy(true); setFail('');
-    try { await api.submit(cycle.id, user.id, { ...v, linkedin: v.linkedin.trim() }, file); try { localStorage.removeItem(key); } catch { /* nothing saved */ } await onDone(); } catch (e2) { setFail(msg(e2)); setBusy(false); }
+    try { await api.submit(cycle.id, user.id, { ...v, linkedin: v.linkedin.trim() }, files); try { localStorage.removeItem(key); } catch { /* nothing saved */ } await onDone(); } catch (e2) { setFail(msg(e2)); setBusy(false); }
   };
   return <form className="ap-form" onSubmit={submit} noValidate>
     <section className="ap-card"><h2>About you</h2><div className="form-grid">
@@ -88,15 +92,20 @@ function Form({ api, cycle, user, mine, onDone, onCancel }: { api: ApplyApi; cyc
       <Field label="Email" id="ap-email" required><input id="ap-email" className="input" value={user.email} readOnly /></Field>
       <Field label="Major or intended major" id="ap-major" required error={errs.major}><input id="ap-major" className="input" value={v.major} maxLength={160} onChange={e => { set({ major: e.target.value }); clear('major'); }} /></Field>
       <Field label="Graduation year" id="ap-classYear" required error={errs.classYear}><select id="ap-classYear" className="input" value={v.classYear} onChange={e => { set({ classYear: e.target.value }); clear('classYear'); }}><option value="">Choose a year</option>{years.map(y => <option key={y}>{y}</option>)}</select></Field></div></section>
-    <section className="ap-card"><h2>Your answers</h2>{cycle.questions.map(q => { const n = wordCount(v.answers[q.id] ?? ''), over = n > q.maxWords, e = errs['q-' + q.id], id = 'ap-q-' + q.id; return <div key={q.id} className={`ap-q ${e ? 'has-error' : ''}`}>
+    {cycle.questions.length > 0 && <section className="ap-card"><h2>Your answers</h2>{cycle.questions.map(q => { if (q.type === 'file') return <div key={q.id} className="ap-q"><h3>{q.label}{!q.required && <span className="opt"> optional</span>}</h3>{q.help && <p className="muted ap-steps">{q.help}</p>}{q.link && <p><a href={q.link} target="_blank" rel="noopener noreferrer">Open the materials</a></p>}
+        <FileDrop id={'ap-q-' + q.id} what="Your work" file={files[q.id]} saved={!!mine?.answers[q.id]} error={errs['q-' + q.id]} onPick={f => pick(q.id, f)} /></div>; const n = wordCount(v.answers[q.id] ?? ''), over = n > q.maxWords, e = errs['q-' + q.id], id = 'ap-q-' + q.id; return <div key={q.id} className={`ap-q ${e ? 'has-error' : ''}`}>
       <label htmlFor={id}>{q.label}{!q.required && <span className="opt"> optional</span>}</label>{q.help && <p id={id + '-h'} className="muted">{q.help}</p>}
       <textarea id={id} className="input" rows={Math.max(5, Math.round(q.maxWords / 22))} value={v.answers[q.id] ?? ''} aria-describedby={`${id}-h ${id}-n`} aria-invalid={!!e || over} onChange={x => { set({ answers: { ...v.answers, [q.id]: x.target.value } }); clear('q-' + q.id); }} />
-      <div className="row-between"><span className="field-error" role={e ? 'alert' : undefined}>{e}</span><span id={id + '-n'} className={`small ${over ? 'text-danger' : 'muted'}`}>{n} of {q.maxWords} words</span></div></div>; })}</section>
-    <section className="ap-card"><h2>Résumé and links</h2><div className={`ap-drop ${file || mine?.hasResume ? 'has' : ''} ${errs.resume ? 'bad' : ''}`} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); pick(e.dataTransfer.files[0]); }}>
-      <Icon name="file" size={22} /><div><strong>{file ? file.name : mine?.hasResume ? 'Your résumé is on file' : 'Résumé (PDF, up to 3 MB)'}</strong><span className="muted small">{file ? `${Math.max(1, Math.round(file.size / 1024))} KB. Uploads when you submit.` : mine?.hasResume ? 'Choose a new file to replace it.' : 'Drop it here or choose a file. Only UWIG exec can open it.'}</span></div>
-      <label className="btn btn-secondary btn-md">{file || mine?.hasResume ? 'Replace' : 'Choose file'}<input id="ap-resume" type="file" accept="application/pdf,.pdf" onChange={e => { pick(e.target.files?.[0]); e.target.value = ''; }} /></label></div>{errs.resume && <p className="field-error" role="alert">{errs.resume}</p>}
+      <div className="row-between"><span className="field-error" role={e ? 'alert' : undefined}>{e}</span><span id={id + '-n'} className={`small ${over ? 'text-danger' : 'muted'}`}>{n} of {q.maxWords} words</span></div></div>; })}</section>}
+    <section className="ap-card"><h2>{cycle.resume === 'off' ? 'Links' : 'Résumé and links'}</h2>
+      {cycle.resume !== 'off' && <FileDrop id="ap-resume" what={`Résumé${cycle.resume === 'optional' ? ' (optional)' : ''}`} file={files.resume} saved={!!mine?.hasResume} error={errs.resume} onPick={f => pick('resume', f)} />}
       <Field label="LinkedIn" id="ap-linkedin" error={errs.linkedin}><input id="ap-linkedin" className="input" type="url" value={v.linkedin} placeholder="https://www.linkedin.com/in/" onChange={e => { set({ linkedin: e.target.value }); clear('linkedin'); }} /></Field></section>
     {fail && <div className="callout warn strong" role="alert"><Icon name="alert" /><div>{fail} Your answers are still here.</div></div>}
     <div className="ap-submit"><p className="muted small">You can edit your application until {when(cycle.closesAt)}. Declined applications are deleted within a year.</p>{onCancel && <Button onClick={onCancel}>Cancel</Button>}<Button type="submit" variant="primary" disabled={busy}>{busy ? 'Submitting…' : mine ? 'Save changes' : 'Submit application'}</Button></div>
   </form>;
+}
+function FileDrop({ id, what, file, saved, error, onPick }: { id: string; what: string; file?: File; saved: boolean; error?: string; onPick: (f?: File) => void }) {
+  return <><div className={`ap-drop ${file || saved ? 'has' : ''} ${error ? 'bad' : ''}`} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); onPick(e.dataTransfer.files[0]); }}>
+    <Icon name="file" size={22} /><div><strong>{file ? file.name : saved ? `${what} is on file` : `${what}, PDF up to 5 MB`}</strong><span className="muted small">{file ? `${Math.max(1, Math.round(file.size / 1024))} KB. Uploads when you submit.` : saved ? 'Choose a new file to replace it.' : 'Drop it here or choose a file. Only UWIG exec can open it.'}</span></div>
+    <label className="btn btn-secondary btn-md">{file || saved ? 'Replace' : 'Choose file'}<input id={id} type="file" accept="application/pdf,.pdf" onChange={e => { onPick(e.target.files?.[0]); e.target.value = ''; }} /></label></div>{error && <p className="field-error" role="alert">{error}</p>}</>;
 }

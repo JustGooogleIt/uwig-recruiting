@@ -14,7 +14,7 @@ export const applyLink = (demo?: boolean) => demo ? 'https://uwig-recruiting.ver
 
 /** Title, the five stages and the tabs. The stage bar is the one place that says where the cycle is. */
 export function StageHeader({ actions, children }: { actions?: React.ReactNode; children: React.ReactNode }) {
-  const { snap, cycle, lead } = useAtp();
+  const { snap, cycle, lead } = useAtp(); const { tz } = useApp(); const day = (iso: string) => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: tz });
   const n = snap.applicants.length, reached = (r: Round) => snap.applicants.filter(a => ROUNDS.indexOf(a.round) >= ROUNDS.indexOf(r)).length;
   const at = cycle.round === 'done' ? 4 : cycle.round === 'behavioral' ? 3 : cycle.round === 'technical' ? 2 : snap.assignments.length || cycle.released || (cycle.published && Date.now() > +new Date(cycle.closesAt)) ? 1 : 0;
   // Before a round happens, show roughly how many people the default cuts would leave.
@@ -23,13 +23,13 @@ export function StageHeader({ actions, children }: { actions?: React.ReactNode; 
   const cov = cycle.round === 'technical' || cycle.round === 'behavioral' ? coverage(snap, cycle.round) : null, full = cov?.filter(c => c.complete).length ?? 0;
   const pct = cov ? cov.length ? Math.round(full / cov.length * 100) : 0 : asg.length ? Math.round(done / asg.length * 100) : 0;
   const steps = [
-    { label: 'Applications', sub: n ? `${n} in` : 'None yet' },
+    { label: 'Applications', sub: !cycle.published && !n ? 'Draft' : at > 0 ? `${n} in` : Date.now() < +new Date(cycle.opensAt) ? `Opens ${day(cycle.opensAt)}` : `${n} in, closes ${day(cycle.closesAt)}` },
     { label: 'Reading', sub: at === 1 ? cycle.released ? `${pct}% done` : 'Not released' : at > 1 ? `${n} read` : 'Two readers each' },
     { label: 'Technical', sub: at === 2 ? `${full} of ${t0} done` : at < 2 ? n ? `About ${t0}` : 'Interview' : `${t0} people` },
     { label: 'Behavioral', sub: at === 3 ? `${full} of ${b0} done` : at < 3 ? n ? `About ${b0}` : 'Interview' : `${b0} people` },
     { label: 'Class', sub: at === 4 ? `${snap.applicants.filter(a => a.outcome === 'accepted').length} chosen` : `${cycle.targetSize} places` }];
   return <header className="atp-head">
-    <div className="atp-title"><h1>{cycle.name} ATP</h1>{!lead && <span className="muted">You're a reader this cycle</span>}<span className="spacer" />{actions}</div>
+    <div className="atp-title"><h1>{cycle.name} ATP</h1>{!lead && <span className="muted">{!cycle.published && !n ? 'Draft. Tell the leads what you think.' : "You're a reader this cycle"}</span>}<span className="spacer" />{actions}</div>
     <ol className="atp-stages" aria-label="Stages">{steps.map((s, i) => <li key={s.label} className={i < at ? 'past' : i === at ? 'now' : ''} aria-current={i === at ? 'step' : undefined}>
       <span className="g-bar"><i style={{ width: i < at || (i === at && (i === 0 || i === 4)) ? '100%' : i === at ? `${cycle.released ? Math.max(4, pct) : 4}%` : 0 }} /></span><strong>{s.label}</strong><small>{s.sub}</small></li>)}</ol>
     {children}
@@ -96,9 +96,9 @@ function NextStep() {
     action = <Button variant="primary" onClick={() => setTab('setup')}>Go to setup</Button>;
   } else if (cycleOpen(cycle)) {
     title = `Applications are open until ${fmtDateTime(cycle.closesAt, tz)}`; body = <>{plural(snap.applicants.length, 'application')} so far. Reading starts after the deadline, so nobody can change an answer once it's been scored.</>;
-    action = <Button variant="primary" icon="link" onClick={copy}>Copy application link</Button>;
+    action = <span className="row-gap wrap"><Button onClick={() => setTab('setup')}>Change dates</Button><Button variant="primary" icon="link" onClick={copy}>Copy application link</Button></span>;
   } else if (r === 'application' && cycle.published && Date.now() < +new Date(cycle.opensAt)) {
-    title = `Applications open ${fmtDateTime(cycle.opensAt, tz)}`; body = 'The link already works and shows the opening time.'; action = <Button icon="link" onClick={copy}>Copy application link</Button>;
+    title = `Applications open ${fmtDateTime(cycle.opensAt, tz)}`; body = 'The link already works and shows the opening time.'; action = <span className="row-gap wrap"><Button onClick={() => setTab('setup')}>Change dates</Button><Button icon="link" onClick={copy}>Copy application link</Button></span>;
   } else if (!inRound.length) {
     title = 'No applications came in'; body = 'Extend the deadline in Setup, or import responses from a spreadsheet.'; action = <Button onClick={() => setTab('setup')}>Go to setup</Button>;
   } else if (cov && short) {
@@ -109,7 +109,7 @@ function NextStep() {
     const each = readers ? Math.round(((unassigned.length - shared) * Math.min(2, readers) + shared * readers) / readers) : 0;
     title = `Assign ${plural(unassigned.length, 'application')} to readers`;
     body = readers < 2 ? 'Choose at least two readers in Setup first.' : <>
-      Every application gets two readers. That's about <strong>{each} per person</strong> across {readers} exec.
+      Every application gets two readers. The deadline has passed, and dates lock once you plan. That's about <strong>{each} per person</strong> across {readers} exec.
       {<label className="atp-practice">Have all {readers} readers score the same <input className="input input-sm" type="number" min={0} max={10} value={practice} onChange={e => setPractice(Math.max(0, Math.min(10, +e.target.value || 0)))} aria-label="Shared applications" /> first, so you can compare standards early</label>}</>;
     action = readers < 2 ? <Button variant="primary" onClick={() => setTab('setup')}>Choose readers</Button> : <Button variant="primary" disabled={busy} onClick={() => {
       run(() => api.assign(cycle.id, planReads(unassigned.map(a => a.id), cycle.reviewerIds, { practice: shared })), 'Draft lists are ready to check.');

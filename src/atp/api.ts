@@ -1,16 +1,22 @@
 // Data access for ATP admissions. Kept apart from app/sync.ts: applicants' data loads only when exec open the page.
 import { fromRow, supabase, toRow } from '../app/sync';
-import type { ApplicantDetail, Cycle, NoteFile, PlanPair, Round, Scores, Snapshot } from './types';
+import type { ApplicantDetail, Approval, Comment, Cycle, NoteFile, PlanPair, Round, Scores, SetupSection, Snapshot } from './types';
 
-export type CycleInput = Partial<Omit<Cycle, 'id' | 'round' | 'released' | 'createdAt'>>;
+export type CycleInput = Partial<Omit<Cycle, 'id' | 'round' | 'released' | 'rev' | 'createdAt'>>;
 export interface ImportRow { name: string; email: string; classYear?: string; major?: string; linkedin?: string; resumeUrl?: string; answers: Record<string, string> }
 export interface AtpApi {
   demo?: boolean;
   load(cycleId?: string): Promise<Snapshot>;
   detail(applicantId: string): Promise<ApplicantDetail>;
+  /** Temporary link to an applicant's PDF. */
+  applicantFile(path: string): Promise<string | undefined>;
   resumeLink(d: ApplicantDetail): Promise<string | undefined>;
   createCycle(c: CycleInput): Promise<string>;
-  updateCycle(id: string, c: CycleInput): Promise<void>;
+  /** With `rev`, saves only if nobody else changed the setup since that version. */
+  updateCycle(id: string, c: CycleInput, rev?: number): Promise<void>;
+  comment(cycleId: string, section: SetupSection, body: string): Promise<void>;
+  resolveComment(id: string, resolved: boolean): Promise<void>;
+  approve(cycleId: string, memberId: string, rev: number | null): Promise<void>;
   deleteCycle(id: string): Promise<void>;
   importRows(cycleId: string, rows: ImportRow[]): Promise<number>;
   assign(cycleId: string, pairs: PlanPair[]): Promise<void>;
@@ -63,23 +69,31 @@ export const supabaseApi: AtpApi & { waiting(meId: string): Promise<number> } = 
   async load(cycleId) {
     const cycles = await all<Cycle>((a, b) => supabase.from('atp_cycles').select('*').order('created_at', { ascending: false }).range(a, b));
     const cycle = cycles.find(c => c.id === cycleId) ?? cycles[0];
-    if (!cycle) return { cycles, applicants: [], assignments: [], scores: [], files: [], decisions: [] };
-    const [applicants, assignments, scores, files, decisions] = await Promise.all([
+    if (!cycle) return { cycles, applicants: [], assignments: [], scores: [], files: [], decisions: [], comments: [], approvals: [] };
+    const [applicants, assignments, scores, files, decisions, comments, approvals] = await Promise.all([
       all<Snapshot['applicants'][0]>((a, b) => supabase.from('atp_applicants').select(LIST_COLS).eq('cycle_id', cycle.id).order('id').range(a, b)),
       all<Snapshot['assignments'][0]>((a, b) => supabase.from('atp_assignments').select('id,applicant_id,round,reviewer_id,practice,recused,submitted_at,atp_applicants!inner(cycle_id)').eq('atp_applicants.cycle_id', cycle.id).order('id').range(a, b)),
       all<Snapshot['scores'][0]>((a, b) => supabase.from('atp_scores').select('assignment_id,scores,note,atp_assignments!inner(atp_applicants!inner(cycle_id))').eq('atp_assignments.atp_applicants.cycle_id', cycle.id).order('assignment_id').range(a, b)),
       all<NoteFile>((a, b) => supabase.from('atp_files').select('id,assignment_id,path,name,size,atp_assignments!inner(atp_applicants!inner(cycle_id))').eq('atp_assignments.atp_applicants.cycle_id', cycle.id).order('id').range(a, b)),
       all<Snapshot['decisions'][0]>((a, b) => supabase.from('atp_decisions').select('*').eq('cycle_id', cycle.id).order('id').range(a, b)),
+      all<Comment>((a, b) => supabase.from('atp_comments').select('id,section,body,author_id,resolved,created_at').eq('cycle_id', cycle.id).order('created_at').range(a, b)),
+      all<Approval>((a, b) => supabase.from('atp_approvals').select('member_id,rev').eq('cycle_id', cycle.id).order('member_id').range(a, b)),
     ]);
-    return { cycles, cycle, applicants, assignments, scores, files, decisions };
+    return { cycles, cycle, applicants, assignments, scores, files, decisions, comments, approvals };
   },
   async detail(id) { return fromRow(must<Raw>(await supabase.from('atp_applicants').select('answers,linkedin,resume_path,resume_url').eq('id', id).single())) as unknown as ApplicantDetail; },
+  async applicantFile(path) { return must<{ signedUrl: string }>(await supabase.storage.from(BUCKET).createSignedUrl(path, 3600)).signedUrl; },
   async resumeLink(d) {
-    if (!d.resumePath) return d.resumeUrl;
-    return must<{ signedUrl: string }>(await supabase.storage.from(BUCKET).createSignedUrl(d.resumePath, 3600)).signedUrl;
+    return d.resumePath ? this.applicantFile(d.resumePath) : d.resumeUrl;
   },
   async createCycle(c) { const id = crypto.randomUUID(); must(await supabase.from('atp_cycles').insert({ id, ...toRow(c as Raw) })); return id; },
-  async updateCycle(id, c) { must(await supabase.from('atp_cycles').update(toRow(c as Raw)).eq('id', id)); },
+  async updateCycle(id, c, rev) {
+    let q = supabase.from('atp_cycles').update(toRow(c as Raw)).eq('id', id); if (rev !== undefined) q = q.eq('rev', rev);
+    if (!must<Raw[]>(await q.select('id')).length) throw new Error(rev === undefined ? 'You do not have permission to do that.' : 'Someone else saved the setup while you were editing. Their changes are in now and yours are kept, so check and save again.');
+  },
+  async comment(cycle_id, section, body) { must(await supabase.from('atp_comments').insert({ id: crypto.randomUUID(), cycle_id, section, body })); },
+  async resolveComment(id, resolved) { must(await supabase.from('atp_comments').update({ resolved }).eq('id', id)); },
+  async approve(cycle_id, member_id, rev) { must(rev === null ? await supabase.from('atp_approvals').delete().eq('cycle_id', cycle_id).eq('member_id', member_id) : await supabase.from('atp_approvals').upsert({ cycle_id, member_id, rev })); },
   async deleteCycle(id) {
     // Files first: once the rows are gone, nothing records which files belonged to this cycle.
     const f = await rpc('atp_begin_delete', { cycle: id }) as { resumes: string[]; notes: string[] };

@@ -27,7 +27,20 @@ select t.login(e), claim_profile() from unnest(array['exec1@uw.edu','exec2@uw.ed
 select t.login('exec1@uw.edu');
 insert into atp_cycles (id, name, opens_at, closes_at, target_size, reviewer_ids, questions, rubric) values
  ('00000000-0000-0000-0000-0000000000c1', 'Winter 2027', now() - interval '1 day', now() + interval '1 day', 1, (select array_agg(id) from t.ids where email like 'exec%' and email <> 'exec4@uw.edu'),
-  '[{"id":"q1","maxWords":10,"required":true}]', '{"application":[{"key":"a"},{"key":"b"}],"technical":[{"key":"t"}],"behavioral":[{"key":"h"}]}');
+  '[{"id":"q1","label":"Why?","maxWords":10,"required":true},{"id":"case","type":"file","label":"Case study","required":true}]', '{"application":[{"key":"a","label":"Skill","weight":1},{"key":"b","label":"Fit","weight":1}],"technical":[{"key":"t","label":"T","weight":1}],"behavioral":[{"key":"h","label":"H","weight":1}]}');
+-- Draft: everyone on exec weighs in, leads edit.
+select t.login('exec2@uw.edu');
+insert into atp_comments (cycle_id, section, body) values ('00000000-0000-0000-0000-0000000000c1', 'scoring', 'Rename this?'); insert into atp_approvals (cycle_id, member_id, rev) select id, me(), rev from atp_cycles; insert into atp_approvals (cycle_id, member_id, rev) select id, me(), rev from atp_cycles on conflict (cycle_id, member_id) do update set cycle_id = excluded.cycle_id, member_id = excluded.member_id, rev = excluded.rev;
+select t.ok('any exec can comment and sign off on a draft', (select count(*) from atp_comments) = 1 and (select count(*) from atp_approvals a join atp_cycles c on c.id = a.cycle_id and c.rev = a.rev) = 1);
+select t.denied('nobody signs off for someone else', $$insert into atp_approvals (cycle_id, member_id, rev) select '00000000-0000-0000-0000-0000000000c1', id, 1 from t.ids where email = 'exec3@uw.edu'$$, 'row-level security');
+select t.login('exec3@uw.edu'); select t.denied('cannot take over someone else''s sign-off', $$update atp_approvals set member_id = me()$$);
+select t.login('exec1@uw.edu'); update atp_cycles set rubric = jsonb_set(rubric, '{application,1,label}', '"Staying power"');
+select t.ok('a change to the setup resets sign-offs', (select count(*) from atp_approvals a join atp_cycles c on c.id = a.cycle_id and c.rev = a.rev) = 0);
+update atp_comments set resolved = true; select t.ok('lead can resolve a comment', (select resolved from atp_comments));
+select t.denied('a round needs a category', $$update atp_cycles set rubric = jsonb_set(rubric, '{technical}', '[]')$$, 'at least one');
+select t.denied('a category needs a weight', $$update atp_cycles set rubric = jsonb_set(rubric, '{technical,0,weight}', '0')$$, 'weight');
+select t.denied('odd question ids refused', $$update atp_cycles set questions = '[{"id":"../x","label":"x"}]'$$, 'missing its id');
+select t.login('mentor@uw.edu'); select t.ok('non-exec see no comments', (select count(*) from atp_comments) = 0); select t.login('exec1@uw.edu');
 select t.denied('exec cannot set the round directly', $$update atp_cycles set round='done'$$, 'permission denied');
 reset role; set role anon; select set_config('request.jwt.claims', '', false);
 select t.ok('unpublished form is invisible', atp_open_cycle() is null);
@@ -35,15 +48,20 @@ reset role; set role authenticated; select t.login('exec1@uw.edu'); update atp_c
 reset role; set role anon; select set_config('request.jwt.claims', '', false);
 select t.ok('signed-out visitor sees the open form', (atp_open_cycle() ->> 'accepting')::boolean);
 select t.ok('...but not the rubric', not atp_open_cycle() ? 'rubric');
+select t.ok('...only category names', atp_open_cycle() -> 'criteria' = '["Skill","Staying power"]');
 select t.denied('signed-out cannot submit', $$select atp_submit('00000000-0000-0000-0000-0000000000c1','{}')$$, 'permission denied');
 select t.denied('signed-out cannot read applicants', $$select * from atp_applicants$$, 'permission denied');
 reset role; set role authenticated;
 
 -- Applicants
 create function pg_temp.apply(em text) returns void language plpgsql as $$ begin perform t.login(em);
-  insert into storage.objects (bucket_id, name) values ('atp-resumes', auth.uid() || '/00000000-0000-0000-0000-0000000000c1.pdf');
+  insert into storage.objects (bucket_id, name) values ('atp-resumes', auth.uid() || '/00000000-0000-0000-0000-0000000000c1.pdf'), ('atp-resumes', auth.uid() || '/00000000-0000-0000-0000-0000000000c1-case.pdf');
   perform atp_submit('00000000-0000-0000-0000-0000000000c1', '{"name":"App","major":"Finance","classYear":"2029","answers":{"q1":"hi","evil":"x"}}'); end $$;
 select t.login('nofile@uw.edu');
+insert into storage.objects (bucket_id, name) values ('atp-resumes', auth.uid() || '/00000000-0000-0000-0000-0000000000c1.pdf');
+select t.denied('case study required', $$select atp_submit('00000000-0000-0000-0000-0000000000c1','{"name":"A","major":"F","classYear":"2029","answers":{"q1":"x","case":"someone-else.pdf"}}')$$, 'Case study');
+select t.denied('cannot upload for a question that isn''t asked', $$insert into storage.objects(bucket_id,name) values ('atp-resumes', auth.uid()||'/00000000-0000-0000-0000-0000000000c1-other.pdf')$$, 'row-level security');
+select t.login('nofile2@uw.edu'); insert into storage.objects (bucket_id, name) values ('atp-resumes', auth.uid() || '/00000000-0000-0000-0000-0000000000c1-case.pdf');
 select t.denied('resume required', $$select atp_submit('00000000-0000-0000-0000-0000000000c1','{"name":"A","major":"F","classYear":"2029","answers":{"q1":"x"}}')$$, 'PDF');
 select t.denied('answers required', $$select atp_submit('00000000-0000-0000-0000-0000000000c1','{"name":"A","major":"F","classYear":"2029","answers":{}}')$$, 'required');
 select t.denied('answer length capped', $$select atp_submit('00000000-0000-0000-0000-0000000000c1', jsonb_build_object('name','A','major','F','classYear','2029','answers',jsonb_build_object('q1',repeat('x',500))))$$, 'too long');
@@ -60,7 +78,8 @@ select t.ok('applicant view leaks no round or outcome', not (atp_my_application(
 select t.ok('unknown answer keys dropped', not atp_my_application('00000000-0000-0000-0000-0000000000c1') -> 'answers' ? 'evil');
 select t.ok('applicant sees no applicant rows', (select count(*) from atp_applicants) = 0);
 select t.ok('applicant sees no cycles, firms or members', (select count(*) from atp_cycles) + (select count(*) from firms) + (select count(*) from profiles) = 0);
-select t.ok('applicant sees only own resume', (select count(*) from storage.objects) = 1);
+select t.ok('applicant sees only own files', (select count(*) from storage.objects) = 2);
+select t.ok('case study is linked to the application', atp_my_application('00000000-0000-0000-0000-0000000000c1') -> 'answers' ->> 'case' = auth.uid() || '/00000000-0000-0000-0000-0000000000c1-case.pdf');
 select t.denied('applicant cannot assign', $$select atp_assign('00000000-0000-0000-0000-0000000000c1','[]')$$, 'Only exec');
 select t.denied('applicant cannot import', $$select atp_import('00000000-0000-0000-0000-0000000000c1','[]')$$, 'Only exec');
 select t.login('mentor@uw.edu'); select t.ok('mentor sees no applicants', (select count(*) from atp_applicants) = 0);
@@ -110,8 +129,8 @@ select t.login('exec3@uw.edu'); select t.ok('BLIND: other exec sees nothing eith
 select t.login('exec1@uw.edu');
 select t.denied('round can''t close with scores missing', $$select atp_finalize('00000000-0000-0000-0000-0000000000c1','application', (select array_agg(id) from atp_applicants), '{}')$$, 'still need');
 select t.login('exec1@uw.edu');
-select t.denied('rubric locked once scoring starts', $$update atp_cycles set rubric = jsonb_set(rubric, '{application}', '[{"key":"a"}]')$$, 'locked');
-update atp_cycles set rubric = jsonb_set(rubric, '{technical}', '[{"key":"t","weight":2}]');
+select t.denied('rubric locked once scoring starts', $$update atp_cycles set rubric = jsonb_set(rubric, '{application}', '[{"key":"a","label":"A","weight":1}]')$$, 'locked');
+update atp_cycles set rubric = jsonb_set(rubric, '{technical}', '[{"key":"t","label":"T","weight":2}]');
 select pg_temp.mine('exec2@uw.edu', '{"a":2,"b":2}', true, 'application');
 select t.ok('reader still sees only own scores while the round is open', (select count(*) from atp_scores) = 4);
 select t.denied('reader cannot close the round', $$select atp_finalize('00000000-0000-0000-0000-0000000000c1','application',(select array_agg(id) from atp_applicants),'{}')$$, 'Only a lead');

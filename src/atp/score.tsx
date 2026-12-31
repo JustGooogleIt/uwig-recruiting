@@ -27,9 +27,9 @@ export function ApplicationView({ a, detail, err, compact }: { a: Applicant; det
   const hosted = !!detail.resumePath;
   const extra = Object.keys(detail.answers).filter(k => detail.answers[k] && !cycle.questions.some(q => q.id === k));
   return <div className="atp-app">
-    {cycle.questions.map(q => <section key={q.id}><h3>{q.label}</h3>{detail.answers[q.id] ? <p className="atp-answer">{detail.answers[q.id]}</p> : <p className="muted">No answer.</p>}</section>)}
+    {cycle.questions.map(q => q.type === 'file' ? <PdfAnswer key={q.id} label={q.label} value={detail.answers[q.id]} compact={compact} /> : <section key={q.id}><h3>{q.label}</h3>{detail.answers[q.id] ? <p className="atp-answer">{detail.answers[q.id]}</p> : <p className="muted">No answer.</p>}</section>)}
     {extra.map(k => <section key={k}><h3>{k}</h3><p className="atp-answer">{detail.answers[k]}</p></section>)}
-    <section>
+    {(cycle.resume !== 'off' || hosted || detail.resumeUrl) && <section>
       <div className="row-between"><h3>Résumé</h3><span className="row-gap">
         {detail.linkedin && <a href={detail.linkedin} target="_blank" rel="noopener noreferrer">LinkedIn</a>}
         {link && !api.demo && <a href={link} target="_blank" rel="noopener noreferrer">Open in new tab</a>}</span></div>
@@ -37,8 +37,18 @@ export function ApplicationView({ a, detail, err, compact }: { a: Applicant; det
         : api.demo ? <DemoResume a={a} detail={detail} /> : linkErr ? <p className="field-error">{linkErr}</p>
         : link && hosted ? <iframe className="atp-pdf" title={`${a.name}'s résumé`} src={link} /> : link ? null
         : <p className="muted">{hosted ? 'Loading résumé…' : 'No résumé attached.'}</p>}
-    </section>
+    </section>}
   </div>;
+}
+/** A PDF someone uploaded for a question, such as a case study. */
+function PdfAnswer({ label, value, compact }: { label: string; value?: string; compact?: boolean }) {
+  const { api } = useAtp(); const [link, setLink] = React.useState<string | undefined>(), [show, setShow] = React.useState(!compact), [err, setErr] = React.useState('');
+  const outside = value?.startsWith('https://');
+  React.useEffect(() => { let on = true; if (value && !outside && !api.demo) api.applicantFile(value).then(u => { if (on) setLink(u); }, e => { if (on) setErr(e.message); }); return () => { on = false; }; }, [value, outside, api]);
+  const href = outside ? value : link;
+  return <section><div className="row-between"><h3>{label}</h3>{href && <a href={href} target="_blank" rel="noopener noreferrer">Open in new tab</a>}</div>
+    {!value ? <p className="muted">Not submitted.</p> : err ? <p className="field-error">{err}</p> : api.demo ? <p className="atp-paper">Their PDF opens here. The demo has no real files.</p>
+      : outside ? null : !show ? <Button size="sm" icon="file" onClick={() => setShow(true)}>Show PDF</Button> : link ? <iframe className="atp-pdf" title={label} src={link} /> : <p className="muted">Loading PDF…</p>}</section>;
 }
 /** The demo has no files, so it draws a sample page in place of a PDF. */
 function DemoResume({ a, detail }: { a: Applicant; detail: ApplicantDetail }) {
@@ -129,8 +139,8 @@ function ScoreInput({ c, value, onChange, disabled }: { c: Criterion; value?: nu
       {Array.from({ length: 10 }, (_, i) => i + 1).map(n => <label key={n} className={`${value === n ? 'on' : ''} ${value !== undefined && n < value ? 'under' : ''}`} onMouseEnter={() => setHover(n)}>
         <input type="radio" name={`s-${c.key}`} value={n} checked={value === n} onChange={() => onChange(n)} />{n}</label>)}
     </div>
-    <p className={`atp-anchor ${shown === undefined ? 'muted' : ''}`} aria-live="polite">{shown === undefined ? 'Pick a number to see what it means.' : <><strong>{BAND(shown) * 2 + 1}–{BAND(shown) * 2 + 2}</strong> {c.anchors[BAND(shown)]}</>}</p>
-    <details><summary>Whole scale</summary><ol className="atp-anchors">{c.anchors.map((t, i) => <li key={i}><strong>{i * 2 + 1}–{i * 2 + 2}</strong><span>{t}</span></li>)}</ol></details>
+    <p className={`atp-anchor ${shown === undefined ? 'muted' : ''}`} aria-live="polite">{shown === undefined ? 'Pick a number to see what it means.' : <><strong>{BAND(shown) * 2 + 1}–{BAND(shown) * 2 + 2}</strong> {c.anchors[BAND(shown)] || 'No description written for this score.'}</>}</p>
+    {c.anchors.some(Boolean) && <details><summary>Whole scale</summary><ol className="atp-anchors">{c.anchors.map((t, i) => <li key={i}><strong>{i * 2 + 1}–{i * 2 + 2}</strong><span>{t}</span></li>)}</ol></details>}
   </fieldset>;
 }
 
