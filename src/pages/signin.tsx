@@ -12,6 +12,7 @@ function Frame({ children }: { children: React.ReactNode }) {
       <div className="auth-card">
         <div className="auth-brand"><img src={logo} alt="UWIG" /><span>Recruiting</span></div>
         {children}
+        <p className="auth-legal"><a href="/apply">Applying to the Analyst Training Program?</a></p>
         <p className="auth-legal"><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></p>
       </div>
     </div>

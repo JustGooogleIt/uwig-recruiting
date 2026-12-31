@@ -13,6 +13,7 @@ activity for every member; mentor groups and goals; exec administration. Static 
 | `src/app/store.tsx` | App state, sign-in boot, save queue |
 | `src/domain/` | Domain logic (types, derived views, mutations, permission checks mirrored in the database) |
 | `src/pages`, `src/ui` | React UI |
+| `src/atp`, `src/apply.tsx` | ATP admissions: the exec **ATP Applicants** page and the public form at `/apply` |
 | `api/keepalive.js` | Daily Vercel cron so the free Supabase project isn't paused for inactivity |
 | `tests/` | Local end-to-end checks of access rules and main flows |
 
@@ -28,6 +29,26 @@ Members sign in with their UW Google account. Two ways in:
 - **Joining on their own**: any account on the allowed domain (`uw.edu`) can join as an analyst by entering the club
   phrase. The phrase is checked in the database (`join_club()`), is readable only by exec, and is changed in
   Administration. Ten wrong tries lock that login until exec delete its `join_attempts` row.
+
+## ATP admissions
+
+Applicants open `/apply`, sign in with a UW account and submit answers plus a PDF résumé (3 MB, private `atp-resumes`
+bucket). They never get a member profile, so every other table stays closed to them. Exec run the cycle from
+**ATP Applicants**:
+
+1. **Setup**: dates, class size, readers, rubric, questions, booking link. Publish.
+2. After the deadline, **Overview → Assign readers**: two readers each, equal loads, pairs rotated.
+3. **My reads**: score each category 1–10 against written anchors.
+4. **Ranking**: move the cut line, override individuals with a reason, close the round. Repeat for technical and behavioral.
+5. **Emails**: copy the message and addresses, send from the club mailbox, mark as sent.
+
+Rules enforced in Postgres (`supabase/migrations/*_atp_admissions.sql`): nobody sees a co-reader's score until everyone
+assigned to that applicant has submitted; submitted scores lock at that point; rubrics lock once scoring starts; a round
+can't close with scores missing; applicants can't see rounds, scores or decisions.
+
+A reader's score is the weighted average of the categories. An applicant's round score is the average of their readers.
+Overall is the average of the rounds so far, using the round weights. "Correct for harsh and lenient readers" fits
+score = applicant + reader across shared applicants and removes the reader part (`src/atp/scoring.ts`).
 
 ## Configuration
 
@@ -49,6 +70,9 @@ printf 'SUPABASE_URL=http://127.0.0.1:54321\nSUPABASE_ANON_KEY=<publishable key 
 node build.mjs && (cd public && python3 -m http.server 3000)
 bash tests/run.sh             # resets the local DB, adds test members, runs access-rule and UI checks
 ```
+
+ATP checks without Docker: `node tests/scoring.mjs`, `PGURL=… bash tests/local/run.sh` (access rules) and
+`tests/local/e2e.mjs` (whole season in a browser; see its header).
 
 `npx tsc -p .` type-checks. Regenerate the firm seed with
 `npx esbuild scripts/gen-firm-seed.ts --bundle --platform=node --format=esm --outfile=/tmp/gen.mjs && node /tmp/gen.mjs` (only for a fresh project; the live directory is managed in Administration).

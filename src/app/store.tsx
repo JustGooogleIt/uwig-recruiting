@@ -5,8 +5,9 @@ import type { Session } from '@supabase/supabase-js';
 import type { DB, Member } from '../domain/types';
 import { PermissionError } from '../domain/permissions';
 import { diff, loadDB, push, supabase } from './sync';
+import { returnToApply } from '../atp/returnTo';
 
-export type Page = 'overview' | 'board' | 'recruiting' | 'import' | 'firms' | 'mocks' | 'preferences' | 'group' | 'groups' | 'admin' | 'workspace';
+export type Page = 'overview' | 'board' | 'recruiting' | 'import' | 'firms' | 'mocks' | 'preferences' | 'group' | 'groups' | 'admin' | 'applicants' | 'workspace';
 export type Panel = { kind: 'contact'; id: string } | { kind: 'application'; id: string } | { kind: 'firm'; id: string } | null;
 export type Modal =
   | { kind: 'log'; contactId?: string; applicationId?: string; type?: string }
@@ -38,10 +39,10 @@ interface Ctx {
   signOut: () => void;
   tz: string;
 }
-const AppCtx = React.createContext<Ctx>(null as unknown as Ctx);
+export const AppCtx = React.createContext<Ctx>(null as unknown as Ctx);
 export const useApp = () => React.useContext(AppCtx);
 
-const PAGES: Page[] = ['overview', 'board', 'recruiting', 'import', 'firms', 'mocks', 'preferences', 'group', 'groups', 'admin'];
+const PAGES: Page[] = ['overview', 'board', 'recruiting', 'import', 'firms', 'mocks', 'preferences', 'group', 'groups', 'admin', 'applicants'];
 
 type Boot =
   | { kind: 'loading' }
@@ -54,6 +55,8 @@ export function useBoot() {
   const [boot, setBoot] = React.useState<Boot>({ kind: 'loading' });
   const start = React.useCallback(async (session: Session | null) => {
     if (!session) { setBoot({ kind: 'signedOut' }); return; }
+    // ATP applicants sign in through this address too; send them on to their application.
+    if (returnToApply.take()) { location.replace('/apply'); return; }
     try {
       const { data: meId, error } = await supabase.rpc('claim_profile');
       if (error) throw error;

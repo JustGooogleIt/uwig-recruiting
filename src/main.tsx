@@ -13,6 +13,8 @@ import { SettingsPage } from './pages/settings';
 import { AllGroupsPage, MyGroupPage, WorkspacePage } from './pages/groups';
 import { AdminPage } from './pages/admin';
 import { ImportPage } from './pages/import';
+import { ApplicantsPage } from './atp/page';
+import { supabaseApi } from './atp/api';
 import { AnnounceModal, BoardPage } from './pages/board';
 import { mentorAnalysts, ownerTasks } from './domain/derive';
 import { todayKey } from './domain/time';
@@ -26,6 +28,7 @@ const NAV: { id: Page; label: string; icon: string; roles: string[] }[] = [
   { id: 'mocks', label: 'Mock Interviews', icon: 'mic', roles: ['analyst', 'mentor', 'exec'] },
   { id: 'group', label: 'My Group', icon: 'users', roles: ['mentor'] },
   { id: 'groups', label: 'All Groups', icon: 'grid', roles: ['exec'] },
+  { id: 'applicants', label: 'ATP Applicants', icon: 'target', roles: ['exec'] },
   { id: 'admin', label: 'Administration', icon: 'shield', roles: ['exec'] },
   { id: 'preferences', label: 'Settings', icon: 'gear', roles: ['analyst', 'mentor', 'exec'] },
 ];
@@ -77,6 +80,7 @@ function Shell() {
         </header>
         <main id="main" tabIndex={-1}>
           {current === 'overview' && <Overview />}
+          {current === 'applicants' && <ApplicantsPage api={supabaseApi} />}
           {current === 'board' && <BoardPage />}
           {current === 'recruiting' && <RecruitingPage />}
           {current === 'import' && <ImportPage />}

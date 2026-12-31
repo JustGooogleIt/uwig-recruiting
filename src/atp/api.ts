@@ -1,0 +1,78 @@
+// Data access for ATP admissions. Kept apart from app/sync.ts: applicants' data loads only when exec open the page.
+import { fromRow, supabase, toRow } from '../app/sync';
+import type { ApplicantDetail, Cycle, PlanPair, Round, Scores, Snapshot } from './types';
+
+export type CycleInput = Partial<Omit<Cycle, 'id' | 'round' | 'createdAt'>>;
+export interface ImportRow { name: string; email: string; classYear?: string; major?: string; linkedin?: string; resumeUrl?: string; answers: Record<string, string> }
+export interface AtpApi {
+  demo?: boolean;
+  load(cycleId?: string): Promise<Snapshot>;
+  detail(applicantId: string): Promise<ApplicantDetail>;
+  resumeLink(d: ApplicantDetail): Promise<string | undefined>;
+  createCycle(c: CycleInput): Promise<string>;
+  updateCycle(id: string, c: CycleInput): Promise<void>;
+  deleteCycle(id: string): Promise<void>;
+  importRows(cycleId: string, rows: ImportRow[]): Promise<number>;
+  assign(cycleId: string, pairs: PlanPair[]): Promise<void>;
+  saveScore(assignmentId: string, scores: Scores, note: string, submit: boolean): Promise<void>;
+  reassign(assignmentId: string): Promise<void>;
+  addReader(applicantId: string): Promise<void>;
+  finalize(cycleId: string, round: Round, advance: string[], snapshot: Record<string, { score?: number; rank?: number; reason?: string }>): Promise<void>;
+  reopen(cycleId: string): Promise<void>;
+  setOutcome(applicantId: string, outcome: 'active' | 'withdrawn' | 'accepted', why: string): Promise<void>;
+  setInterview(applicantId: string, round: 'technical' | 'behavioral', at: string | null): Promise<void>;
+  markNotified(decisionIds: string[]): Promise<void>;
+}
+
+const BUCKET = 'atp-resumes';
+const LIST_COLS = 'id,cycle_id,name,email,class_year,major,source,round,outcome,technical_at,behavioral_at,submitted_at';
+type Res = { data: unknown; error: { message: string } | null };
+function must<T>(r: Res): T {
+  if (r.error) throw new Error(/row-level security|permission denied/.test(r.error.message) ? 'You do not have permission to do that.' : r.error.message);
+  return r.data as T;
+}
+type Raw = Record<string, unknown>;
+/** Reads every page; PostgREST returns at most 1,000 rows at a time. */
+async function all<T>(q: (from: number, to: number) => PromiseLike<Res>): Promise<T[]> {
+  const out: T[] = [];
+  for (let from = 0; ; from += 1000) { const page = must<Raw[]>(await q(from, from + 999)); out.push(...page.map(r => fromRow(r) as T)); if (page.length < 1000) return out; }
+}
+const rpc = async (fn: string, args: Raw) => must<unknown>(await supabase.rpc(fn, args));
+
+export const supabaseApi: AtpApi = {
+  async load(cycleId) {
+    const cycles = await all<Cycle>((a, b) => supabase.from('atp_cycles').select('*').order('created_at', { ascending: false }).range(a, b));
+    const cycle = cycles.find(c => c.id === cycleId) ?? cycles[0];
+    if (!cycle) return { cycles, applicants: [], assignments: [], scores: [], decisions: [] };
+    const [applicants, assignments, scores, decisions] = await Promise.all([
+      all<Snapshot['applicants'][0]>((a, b) => supabase.from('atp_applicants').select(LIST_COLS).eq('cycle_id', cycle.id).order('id').range(a, b)),
+      all<Snapshot['assignments'][0]>((a, b) => supabase.from('atp_assignments').select('id,applicant_id,round,reviewer_id,practice,recused,submitted_at,atp_applicants!inner(cycle_id)').eq('atp_applicants.cycle_id', cycle.id).order('id').range(a, b)),
+      all<Snapshot['scores'][0]>((a, b) => supabase.from('atp_scores').select('assignment_id,scores,note,atp_assignments!inner(atp_applicants!inner(cycle_id))').eq('atp_assignments.atp_applicants.cycle_id', cycle.id).order('assignment_id').range(a, b)),
+      all<Snapshot['decisions'][0]>((a, b) => supabase.from('atp_decisions').select('*').eq('cycle_id', cycle.id).order('id').range(a, b)),
+    ]);
+    return { cycles, cycle, applicants, assignments, scores, decisions };
+  },
+  async detail(id) { return fromRow(must<Raw>(await supabase.from('atp_applicants').select('answers,linkedin,resume_path,resume_url').eq('id', id).single())) as unknown as ApplicantDetail; },
+  async resumeLink(d) {
+    if (!d.resumePath) return d.resumeUrl;
+    return must<{ signedUrl: string }>(await supabase.storage.from(BUCKET).createSignedUrl(d.resumePath, 3600)).signedUrl;
+  },
+  async createCycle(c) { const id = crypto.randomUUID(); must(await supabase.from('atp_cycles').insert({ id, ...toRow(c as Raw) })); return id; },
+  async updateCycle(id, c) { must(await supabase.from('atp_cycles').update(toRow(c as Raw)).eq('id', id)); },
+  async deleteCycle(id) {
+    // Files first: the rows hold the only list of file names.
+    const paths = (await all<{ resumePath?: string }>((a, b) => supabase.from('atp_applicants').select('resume_path').eq('cycle_id', id).order('id').range(a, b))).map(r => r.resumePath).filter((p): p is string => !!p);
+    for (let i = 0; i < paths.length; i += 100) must(await supabase.storage.from(BUCKET).remove(paths.slice(i, i + 100)));
+    must(await supabase.from('atp_cycles').delete().eq('id', id));
+  },
+  async importRows(cycle, rows) { return await rpc('atp_import', { cycle, rows }) as number; },
+  async assign(cycle, pairs) { await rpc('atp_assign', { cycle, pairs }); },
+  async saveScore(assignment, new_scores, new_note, submit) { await rpc('atp_save_score', { assignment, new_scores, new_note, submit }); },
+  async reassign(assignment) { await rpc('atp_reassign', { assignment }); },
+  async addReader(applicant) { await rpc('atp_add_reader', { applicant }); },
+  async finalize(cycle, rnd, advance, snapshot) { await rpc('atp_finalize', { cycle, rnd, advance, snapshot }); },
+  async reopen(cycle) { await rpc('atp_reopen', { cycle }); },
+  async setOutcome(applicant, new_outcome, why) { await rpc('atp_set_outcome', { applicant, new_outcome, why }); },
+  async setInterview(id, round, at) { must(await supabase.from('atp_applicants').update({ [`${round}_at`]: at }).eq('id', id)); },
+  async markNotified(decision_ids) { await rpc('atp_mark_notified', { decision_ids }); },
+};
