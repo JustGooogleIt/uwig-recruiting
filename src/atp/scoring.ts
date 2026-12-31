@@ -44,6 +44,8 @@ export function readerEffects(reads: Read[]): Map<string, number> {
 }
 
 export const GAP_FLAG = 2.5;   // readers this far apart overall should get a third opinion
+/** Interviews need two scores before anyone else can see them, unless a lead accepted one. */
+export const scoresNeeded = (a: Applicant, round: Round) => round === 'application' || a.singleRounds?.includes(round) ? 1 : 2;
 export interface Row {
   applicant: Applicant; reads: Read[]; needed: number; done: number;
   roundScore?: number;          // average of the readers this round
@@ -71,7 +73,7 @@ export function rankRound(s: Snapshot, round: Round, adjust = s.cycle!.adjustRea
       byRound[r] = Math.max(1, Math.min(10, v));
     }
     const reads = avg.get(round)!.get(applicant.id) ?? [], done = mine.filter(a => a.submittedAt).length;
-    const complete = mine.length > 0 && done === mine.length && reads.length === mine.length;
+    const complete = done === mine.length && reads.length === mine.length && done >= scoresNeeded(applicant, round);
     let sum = 0, w = 0;
     for (const r of upto) { const rw = s.cycle!.roundWeights[r] ?? 1; if (byRound[r] !== undefined) { sum += byRound[r]! * rw; w += rw; } }
     const t = reads.map(r => r.total);

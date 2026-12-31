@@ -51,7 +51,7 @@ export function RankingTab() {
       <SearchInput value={q} onChange={setQ} placeholder="Find an applicant" />
       {lead && !live && cycle.round !== 'application' && ROUNDS[ROUNDS.indexOf(round) + 1] === (cycle.round === 'done' ? undefined : cycle.round) && <Button size="sm" icon="undo" onClick={() => setUndo(true)}>Undo this cut</Button>}
     </div>
-    {!rows.length ? <Empty title="No complete scores yet" icon="clock">An applicant is ranked once everyone assigned to them has submitted.{waiting > 0 && ` ${plural(waiting, 'applicant is', 'applicants are')} waiting.`}</Empty> : <>
+    {!rows.length ? <Empty title="No complete scores yet" icon="clock">{round === 'application' ? 'An applicant is ranked once both readers have submitted.' : 'An applicant is ranked once two interviewers have submitted.'}{waiting > 0 && ` ${plural(waiting, 'applicant is', 'applicants are')} waiting.`}</Empty> : <>
       <section className="atp-cut" aria-label="Scores and cut line">
         <Dots rows={rows} isIn={isIn} line={live && n < rows.length ? lineScore : undefined} onOpen={open} onCut={live ? setKeep : undefined} />
         {live && <div className="atp-cut-controls">
@@ -63,7 +63,7 @@ export function RankingTab() {
       </section>
       {live && <div className="atp-flags">
         {waiting > 0 && <div className="callout warn"><Icon name="clock" /><div><strong>{plural(waiting, 'applicant isn\'t', 'applicants aren\'t')} ranked yet.</strong> The round can close when every score is in.</div></div>}
-        {tied > 1 && <div className="callout warn"><Icon name="alert" /><div><strong>{tied} people are tied at the line.</strong> Move the line, or use "Add reader" to break the tie.</div></div>}
+        {tied > 1 && <div className="callout warn"><Icon name="alert" /><div><strong>{tied} people are tied at the line.</strong> {round === 'application' ? 'Move the line, or use "Add reader" to break the tie.' : 'Read their notes, then move the line or move one person.'}</div></div>}
         {near > 1 && !tied && <div className="callout"><Icon name="info" /><div>{near} people are within a quarter point of the line. Read their notes before you cut.</div></div>}
         <label className="check atp-adjust"><input type="checkbox" checked={cycle.adjustReaders} disabled={round !== 'application' || busy} onChange={e => run(() => api.updateCycle(cycle.id, { adjustReaders: e.target.checked }))} /><span>Correct for harsh and lenient readers<small className="muted">{swap ? `${cycle.adjustReaders ? 'Turning this off' : 'Turning this on'} would change ${plural(swap, 'person', 'people')} above the line.` : 'It makes no difference to this cut.'}{round !== 'application' && ' Fixed after the first cut.'}</small></span></label>
       </div>}
@@ -79,7 +79,7 @@ export function RankingTab() {
             <span className="atp-act">
               {(o || (!live && d?.reason)) && <Badge tone="gold" title={o?.reason ?? d?.reason}>{inn ? 'Moved up' : 'Moved down'}</Badge>}
               {!live && !d?.reason && <Badge tone={inn ? 'green' : 'neutral'}>{inn ? round === 'behavioral' ? 'In the class' : 'Advanced' : 'Declined'}</Badge>}
-              {live && (r.gap >= GAP_FLAG || (tied > 1 && round2(r.overall!) === round2(lineScore!))) && r.reads.length < cycle.reviewerIds.length && <Button size="sm" variant="ghost" disabled={busy} title={r.gap >= GAP_FLAG ? `Readers are ${r.gap.toFixed(1)} points apart` : 'Tied at the cut line'} onClick={() => run(() => api.addReader(id), 'Another reader was assigned. This person is unranked until they finish.')}>Add reader</Button>}
+              {live && round === 'application' && (r.gap >= GAP_FLAG || (tied > 1 && round2(r.overall!) === round2(lineScore!))) && r.reads.length < cycle.reviewerIds.length && <Button size="sm" variant="ghost" disabled={busy} title={r.gap >= GAP_FLAG ? `Readers are ${r.gap.toFixed(1)} points apart` : 'Tied at the cut line'} onClick={() => run(() => api.addReader(id), 'Another reader was assigned. This person is unranked until they finish.')}>Add reader</Button>}
               {live && (o ? <Button size="sm" variant="ghost" onClick={() => { const { [id]: _, ...rest } = over; setOver(rest); }}>Undo</Button> : <Button size="sm" variant="ghost" onClick={() => setAsk({ row: r, up: !inn })}>{inn ? 'Move down' : 'Move up'}</Button>)}
             </span>
           </li></React.Fragment>; })}
@@ -87,7 +87,7 @@ export function RankingTab() {
     {ask && <Override row={ask.row} up={ask.up} verb={verb} onClose={() => setAsk(null)} onSave={reason => { setOver({ ...over, [ask.row.applicant.id]: { up: ask.up, reason } }); setAsk(null); toast({ text: 'Saved. It takes effect when you close the round.' }); }} />}
     {closing && <Confirm title={round === 'behavioral' ? `Choose this class of ${picked.length}?` : `Close the ${ROUND_LABEL[round].toLowerCase()} round?`} confirmLabel={round === 'behavioral' ? 'Choose class' : 'Close round'} onClose={() => setClosing(false)} onConfirm={finalize}
       body={<><p><strong>{plural(picked.length, 'applicant')}</strong> {round === 'behavioral' ? 'will join the class' : `will move to the ${ROUND_LABEL[next].toLowerCase()}`}. <strong>{rows.length - picked.length}</strong> will be declined.{Object.keys(over).length > 0 && ` This includes ${plural(Object.keys(over).length, 'exec override')}.`}</p><p>No one is emailed yet. You can undo this until you mark an email as sent or someone submits a score in the next round.</p></>} />}
-    {undo && <Confirm title="Undo this cut?" confirmLabel="Undo cut" onClose={() => setUndo(false)} onConfirm={() => run(() => api.reopen(cycle.id), 'Cut undone.')} body={<p>Everyone goes back to this round. Interviewers assigned for the next round are cleared.</p>} />}
+    {undo && <Confirm title="Undo this cut?" confirmLabel="Undo cut" onClose={() => setUndo(false)} onConfirm={() => run(() => api.reopen(cycle.id), 'Cut undone.')} body={<p>Everyone goes back to this round. Interview scores already started for the next round are deleted.</p>} />}
   </>;
 }
 

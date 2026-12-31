@@ -5,6 +5,7 @@ import { fmtDateTime } from '../domain/time';
 import { fmt1, useAtp, useNames } from './context';
 import { ApplicationView, useDetail } from './score';
 import { rankRound } from './scoring';
+import { NoteFiles } from './files';
 import { ROUNDS, ROUND_LABEL } from './types';
 
 export function ApplicantDrawer({ id, onClose }: { id: string; onClose: () => void }) {
@@ -25,7 +26,7 @@ export function ApplicantDrawer({ id, onClose }: { id: string; onClose: () => vo
       return <section key={r} className="panel-sec"><h3>{ROUND_LABEL[r]}{row?.roundScore !== undefined && <Badge tone="purple">{fmt1(row.roundScore)}</Badge>}</h3>
         <div className="table-wrap"><table className="table atp-crit"><thead><tr><th>Category</th>{asg.map(x => <th key={x.id} className="num">{name(x.reviewerId).split(' ')[0]}</th>)}</tr></thead>
           <tbody>{crit.map(c => <tr key={c.key}><td>{c.label}</td>{asg.map(x => <td key={x.id} className="num">{(x.submittedAt && snap.scores.find(s => s.assignmentId === x.id)?.scores[c.key]) || <span className="muted" title={x.submittedAt ? 'Hidden for now' : 'Not scored yet'}>{x.submittedAt ? 'Hidden' : '–'}</span>}</td>)}</tr>)}</tbody></table></div>
-        {asg.map(x => { const s = x.submittedAt && snap.scores.find(z => z.assignmentId === x.id); return s && s.note ? <blockquote key={x.id} className="atp-quote"><p>{s.note}</p><cite>{name(x.reviewerId)}</cite></blockquote> : null; })}</section>;
+        {asg.map(x => { const s = x.submittedAt && snap.scores.find(z => z.assignmentId === x.id); return s && (s.note || snap.files.some(f => f.assignmentId === x.id)) ? <blockquote key={x.id} className="atp-quote">{s.note && <p>{s.note}</p>}<NoteFiles assignmentId={x.id} /><cite>{name(x.reviewerId)}</cite></blockquote> : null; })}</section>;
     })}
     {log.length > 0 && <section className="panel-sec"><h3>Decisions</h3><ul className="plain-list small">{log.map(d => <li key={d.id}><strong>{VERB[d.decision]}</strong> after {ROUND_LABEL[d.round].toLowerCase()}{d.rank ? `, ranked ${d.rank} with ${fmt1(d.score)}` : ''}. <span className="muted">{name(d.decidedBy)}, {fmtDateTime(d.createdAt, tz)}</span>{d.reason && <div>Reason: {d.reason}</div>}</li>)}</ul></section>}
     <ApplicationView a={a} detail={detail} err={err} compact />

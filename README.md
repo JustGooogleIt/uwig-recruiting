@@ -34,15 +34,17 @@ Members sign in with their UW Google account. Two ways in:
 
 Applicants open `/apply`, sign in with a UW account and submit answers plus a PDF résumé (3 MB, private `atp-resumes`
 bucket). They never get a member profile, so every other table stays closed to them. Exec run the cycle from
-**ATP Applicants**. **Leads** (chosen in Setup; whoever creates the cycle is the first) run every step below. Other exec
+**ATP Applicants**. **Leads** (any number, all with the same access; chosen when creating the cycle or in Setup) run every step below. Other exec
 are **readers**: they get their own list and, once a round closes, its results.
 
 1. **Setup**: dates, class size, readers, rubric, questions, booking link. Publish.
 2. After the deadline, **Overview → Plan reading lists**: two readers each, equal loads, pairs rotated. Check or move
    people, then **Release**. Readers see nothing before that.
 3. **My reads**: score each category 1–10 against written anchors.
-4. **Ranking**: move the cut line, override individuals with a reason, close the round. Repeat for technical and behavioral.
-5. **Emails**: copy the message and addresses, send from the club mailbox, mark as sent.
+4. **Interviews**: not assigned. Whoever ran an interview picks the applicant from the dropdown, scores them and attaches
+   notes (private `atp-notes` bucket, 5 MB a file). Two scores finish an applicant; a lead can accept one.
+5. **Ranking**: move the cut line, override individuals with a reason, close the round. Repeat for technical and behavioral.
+6. **Emails**: copy the message and addresses, send from the club mailbox, mark as sent.
 
 Rules enforced in Postgres (`supabase/migrations/*_atp_admissions.sql`): nobody sees a co-reader's score until everyone
 assigned to that applicant has submitted, and only leads can before the round closes; only leads can plan, release, cut,

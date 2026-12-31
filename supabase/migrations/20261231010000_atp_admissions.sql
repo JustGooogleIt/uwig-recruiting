@@ -9,6 +9,9 @@
 --
 -- Leads run a cycle: publish, assign, release, cut, decide, email. Other exec are readers: they see their own list once
 -- a lead releases it, and results once a round closes.
+--
+-- Applications are assigned to readers. Interviews are not: whoever ran the interview picks the applicant and scores
+-- them. An interview score stays private to its author until the applicant has two (or a lead accepts one).
 
 create table public.atp_cycles (
   id uuid primary key default gen_random_uuid(),
@@ -19,6 +22,7 @@ create table public.atp_cycles (
   target_size int not null default 20 check (target_size between 1 and 500),
   reviewer_ids uuid[] not null default '{}',
   lead_ids uuid[] not null default array[public.me()] check (cardinality(lead_ids) >= 1 and array_position(lead_ids, null) is null),
+  deleting boolean not null default false,
   released boolean not null default false,   -- readers can see and score the current round's lists
   questions jsonb not null,             -- [{id, label, help, maxWords, required, criterion}]
   rubric jsonb not null,                -- {application|technical|behavioral: [{key, label, hint, weight, anchors[5]}]}
@@ -40,6 +44,7 @@ create table public.atp_applicants (
   round text not null default 'application' check (round in ('application', 'technical', 'behavioral')),
   outcome text not null default 'active' check (outcome in ('active', 'rejected', 'withdrawn', 'accepted')),
   technical_at timestamptz, behavioral_at timestamptz,
+  single_rounds text[] not null default '{}',   -- interview rounds where a lead accepted one interviewer's score
   submitted_at timestamptz not null default now(), updated_at timestamptz not null default now(),
   unique (cycle_id, email), unique (cycle_id, user_id)
 );
@@ -57,6 +62,14 @@ create table public.atp_scores (
   assignment_id uuid primary key references public.atp_assignments on delete cascade,
   scores jsonb not null default '{}', note text not null default '', updated_at timestamptz not null default now()
 );
+-- Interview notes attached to a score (photos, PDFs, documents); the files live in the private atp-notes bucket.
+create table public.atp_files (
+  id uuid primary key default gen_random_uuid(),
+  assignment_id uuid not null references public.atp_assignments on delete cascade,
+  path text not null unique, name text not null check (length(name) between 1 and 200), size int not null default 0,
+  created_at timestamptz not null default now()
+);
+create index on public.atp_files (assignment_id);
 create table public.atp_decisions (
   id uuid primary key default gen_random_uuid(),
   cycle_id uuid not null references public.atp_cycles on delete cascade,
@@ -76,6 +89,10 @@ create index on public.atp_decisions (decided_by);
 -- Someone still owes a score for this applicant in this round (so nobody else's score may be shown yet).
 create function public.atp_pending(applicant uuid, rnd text) returns boolean language sql stable security definer set search_path = public as $$
   select exists (select 1 from atp_assignments where applicant_id = applicant and round = rnd and not recused and submitted_at is null) $$;
+-- Everyone's scores are in: nobody is still working on this applicant and, for interviews, there are two scores.
+create function public.atp_complete(applicant uuid, rnd text) returns boolean language sql stable security definer set search_path = public as $$
+  select not atp_pending(applicant, rnd) and (select count(*) from atp_assignments a where a.applicant_id = applicant and a.round = rnd and not a.recused and a.submitted_at is not null)
+    >= case when rnd = 'application' or exists (select 1 from atp_applicants p where p.id = applicant and rnd = any (p.single_rounds)) then 1 else 2 end $$;
 -- Leads run the cycle. If every lead has left exec, any exec counts as one so a cycle can't get stuck.
 create function public.atp_is_lead(cycle uuid) returns boolean language sql stable security definer set search_path = public as $$
   select is_exec() and exists (select 1 from atp_cycles c where c.id = cycle and (me() = any (c.lead_ids)
@@ -86,7 +103,7 @@ create function public.atp_can_read_assignment(applicant uuid, rnd text) returns
 create function public.atp_can_read_score(assignment uuid) returns boolean language sql stable security definer set search_path = public as $$
   select is_exec() and exists (select 1 from atp_assignments a join atp_applicants p on p.id = a.applicant_id join atp_cycles c on c.id = p.cycle_id
     where a.id = assignment and (a.reviewer_id = me()
-      or (a.submitted_at is not null and not atp_pending(a.applicant_id, a.round) and (c.round <> a.round or atp_is_lead(c.id))))) $$;
+      or (a.submitted_at is not null and (c.round <> a.round or (atp_is_lead(c.id) and atp_complete(a.applicant_id, a.round)))))) $$;
 create function public.atp_require_exec() returns void language plpgsql stable security definer set search_path = public as $$
 begin if not is_exec() then raise exception 'Only exec can do that.'; end if; end $$;
 create function public.atp_require_lead(cycle uuid) returns void language plpgsql stable security definer set search_path = public as $$
@@ -102,12 +119,23 @@ create function public.atp_can_upload(object_name text) returns boolean language
     where object_name = auth.uid()::text || '/' || c.id::text || '.pdf'
       and c.published and c.round = 'application' and now() between c.opens_at and c.closes_at) $$;
 
+-- Note files are named <assignment id>/<file id>.<ext>. The author can add and remove them while the round is open.
+create function public.atp_can_edit_notes(assignment uuid) returns boolean language sql stable security definer set search_path = public as $$
+  select is_exec() and exists (select 1 from atp_assignments a join atp_applicants p on p.id = a.applicant_id join atp_cycles c on c.id = p.cycle_id
+    where a.id = assignment and a.reviewer_id = me() and not a.recused and c.round = a.round and c.released) $$;
+create function public.atp_note_assignment(object_name text) returns uuid language sql immutable set search_path = public as $$
+  select case when object_name ~ '^[0-9a-f-]{36}/[0-9a-f-]{36}\.[a-z0-9]{2,5}$' then split_part(object_name, '/', 1)::uuid end $$;
+create function public.atp_can_read_note(object_name text) returns boolean language sql stable security definer set search_path = public as $$
+  select atp_can_read_score(atp_note_assignment(object_name)) or exists (select 1 from atp_assignments a join atp_applicants p on p.id = a.applicant_id join atp_cycles c on c.id = p.cycle_id
+    where a.id = atp_note_assignment(object_name) and c.deleting and atp_is_lead(c.id)) $$;
+
 -- ---------- Row-level security ----------
 alter table public.atp_cycles enable row level security;
 alter table public.atp_applicants enable row level security;
 alter table public.atp_assignments enable row level security;
 alter table public.atp_scores enable row level security;
 alter table public.atp_decisions enable row level security;
+alter table public.atp_files enable row level security;
 create policy exec_read on public.atp_cycles for select to authenticated using ((select is_exec()));
 create policy exec_create on public.atp_cycles for insert to authenticated with check ((select is_exec()) and (select me()) = any (lead_ids));
 create policy lead_update on public.atp_cycles for update to authenticated using (atp_is_lead(id)) with check ((select is_exec()));
@@ -117,11 +145,15 @@ create policy exec_update on public.atp_applicants for update to authenticated u
 create policy lead_delete on public.atp_applicants for delete to authenticated using (atp_is_lead(cycle_id));
 create policy released_read on public.atp_assignments for select to authenticated using (atp_can_read_assignment(applicant_id, round));
 create policy blind_read on public.atp_scores for select to authenticated using (atp_can_read_score(assignment_id));
+create policy blind_read on public.atp_files for select to authenticated using (atp_can_read_score(assignment_id));
+create policy author_add on public.atp_files for insert to authenticated with check (atp_can_edit_notes(assignment_id) and atp_note_assignment(path) = assignment_id);
+create policy author_remove on public.atp_files for delete to authenticated using (atp_can_edit_notes(assignment_id));
 create policy exec_read on public.atp_decisions for select to authenticated using ((select is_exec()));
 
 -- Column-level grants: rounds, outcomes, assignments, scores and decisions change only through the functions below.
-revoke all on public.atp_cycles, public.atp_applicants, public.atp_assignments, public.atp_scores, public.atp_decisions from anon, authenticated;
+revoke all on public.atp_cycles, public.atp_applicants, public.atp_assignments, public.atp_scores, public.atp_decisions, public.atp_files from anon, authenticated;
 grant select, delete on public.atp_cycles, public.atp_applicants to authenticated;
+grant select, delete, insert (id, assignment_id, path, name, size) on public.atp_files to authenticated;
 grant select on public.atp_assignments, public.atp_scores, public.atp_decisions to authenticated;
 grant insert (id, name, opens_at, closes_at, target_size, reviewer_ids, lead_ids, questions, rubric, round_weights, adjust_readers, booking_url, emails) on public.atp_cycles to authenticated;
 grant update (name, opens_at, closes_at, published, target_size, reviewer_ids, lead_ids, questions, rubric, round_weights, adjust_readers, booking_url, emails) on public.atp_cycles to authenticated;
@@ -215,8 +247,8 @@ declare c atp_cycles; n int;
 begin
   perform atp_require_lead(cycle);
   select * into c from atp_cycles where id = cycle for update;
-  if not found or c.round = 'done' then raise exception 'This cycle is finished.'; end if;
-  if c.round = 'application' and c.published and now() <= c.closes_at then raise exception 'Wait until applications close, so nobody edits an answer after it''s been read.'; end if;
+  if not found or c.round <> 'application' then raise exception 'Only applications are assigned. Interviewers pick who they interviewed.'; end if;
+  if c.published and now() <= c.closes_at then raise exception 'Wait until applications close, so nobody edits an answer after it''s been read.'; end if;
   if exists (select 1 from jsonb_array_elements(pairs) p
     where not exists (select 1 from atp_applicants a where a.id = (p ->> 'applicantId')::uuid and a.cycle_id = cycle and a.round = c.round and a.outcome = 'active')
        or not exists (select 1 from profiles m where m.id = (p ->> 'reviewerId')::uuid and m.role = 'exec' and m.active)) then
@@ -226,6 +258,51 @@ begin
   select (p ->> 'applicantId')::uuid, c.round, (p ->> 'reviewerId')::uuid, coalesce((p ->> 'practice')::boolean, false) from jsonb_array_elements(pairs) p
   on conflict do nothing;
   get diagnostics n = row_count; return n;
+end $$;
+
+-- Interviews: "I'm interviewing this person." Adds them to the caller's list, or returns the score already started.
+create function public.atp_start_interview(applicant uuid) returns uuid language plpgsql security definer set search_path = public as $$
+declare p atp_applicants; c atp_cycles; aid uuid;
+begin
+  perform atp_require_exec();
+  select * into p from atp_applicants where id = applicant for update;
+  select * into c from atp_cycles where id = p.cycle_id;
+  if not found or p.outcome <> 'active' or p.round <> c.round or c.round not in ('technical', 'behavioral') then raise exception 'This applicant isn''t being interviewed right now.'; end if;
+  select id into aid from atp_assignments where applicant_id = applicant and round = c.round and reviewer_id = me();
+  if aid is not null then return aid; end if;
+  -- A lead can already see finished scores, so they can't add a blind one of their own.
+  if atp_is_lead(c.id) and atp_complete(applicant, c.round) then raise exception 'Leads can already see this applicant''s scores, so you can''t add one now.'; end if;
+  insert into atp_assignments (applicant_id, round, reviewer_id) values (applicant, c.round, me()) returning id into aid;
+  return aid;
+end $$;
+-- Picked the wrong person, or someone never finished: remove an unsubmitted interview score.
+create function public.atp_drop_interview(assignment uuid) returns void language plpgsql security definer set search_path = public as $$
+declare a atp_assignments;
+begin
+  perform atp_require_exec();
+  select * into a from atp_assignments where id = assignment for update;
+  if not found or a.round = 'application' or a.submitted_at is not null then raise exception 'Only unfinished interview scores can be removed.'; end if;
+  if a.reviewer_id <> me() then perform atp_require_lead((select cycle_id from atp_applicants where id = a.applicant_id)); end if;
+  delete from atp_assignments where id = assignment;
+end $$;
+-- Only one exec could make it: a lead accepts a single score for this round.
+create function public.atp_accept_single(applicant uuid) returns void language plpgsql security definer set search_path = public as $$
+declare p atp_applicants;
+begin
+  select * into p from atp_applicants where id = applicant for update;
+  perform atp_require_lead(p.cycle_id);
+  if p.round = 'application' or p.outcome <> 'active' then raise exception 'Every application needs two readers.'; end if;
+  if atp_pending(p.id, p.round) or not exists (select 1 from atp_assignments where applicant_id = p.id and round = p.round and submitted_at is not null) then raise exception 'Wait for one finished score first.'; end if;
+  update atp_applicants set single_rounds = array_append(array_remove(single_rounds, round), round) where id = applicant;
+end $$;
+-- First step of deleting a cycle: hides the form and lets the lead remove every file. Returns the file names.
+create function public.atp_begin_delete(cycle uuid) returns jsonb language plpgsql security definer set search_path = public as $$
+begin
+  perform atp_require_lead(cycle);
+  update atp_cycles set deleting = true, published = false where id = cycle;
+  return jsonb_build_object(
+    'resumes', (select coalesce(jsonb_agg(resume_path), '[]') from atp_applicants where cycle_id = cycle and resume_path is not null),
+    'notes', (select coalesce(jsonb_agg(f.path), '[]') from atp_files f join atp_assignments a on a.id = f.assignment_id join atp_applicants p on p.id = a.applicant_id where p.cycle_id = cycle));
 end $$;
 
 -- Before release: hand one planned read to someone else, or throw the plan away and start again.
@@ -245,14 +322,14 @@ create function public.atp_clear_plan(cycle uuid) returns void language plpgsql 
 declare c atp_cycles;
 begin
   perform atp_require_lead(cycle); select * into c from atp_cycles where id = cycle for update;
-  if c.released then raise exception 'These lists are already released.'; end if;
+  if c.round <> 'application' or c.released then raise exception 'These lists are already released.'; end if;
   delete from atp_assignments a using atp_applicants p where p.id = a.applicant_id and p.cycle_id = cycle and a.round = c.round;
 end $$;
 create function public.atp_release(cycle uuid) returns void language plpgsql security definer set search_path = public as $$
 declare c atp_cycles;
 begin
   perform atp_require_lead(cycle); select * into c from atp_cycles where id = cycle for update;
-  if c.round = 'done' then raise exception 'This cycle is finished.'; end if;
+  if c.round <> 'application' then raise exception 'Only reading lists are released.'; end if;
   if exists (select 1 from atp_applicants p where p.cycle_id = cycle and p.outcome = 'active' and p.round = c.round
       and not exists (select 1 from atp_assignments a where a.applicant_id = p.id and a.round = c.round and not a.recused)) then raise exception 'Assign everyone before you release.'; end if;
   update atp_cycles set released = true where id = cycle;
@@ -270,8 +347,8 @@ begin
   select cy.* into c from atp_cycles cy join atp_applicants p on p.cycle_id = cy.id where p.id = a.applicant_id;
   if c.round <> a.round then raise exception 'This round is closed.'; end if;
   if not c.released then raise exception 'The lead hasn''t released this list yet.'; end if;
-  if a.submitted_at is not null and not atp_pending(a.applicant_id, a.round) then
-    raise exception 'Every reader has scored this applicant, so scores are locked.';
+  if a.submitted_at is not null and atp_complete(a.applicant_id, a.round) then
+    raise exception 'Everyone has scored this applicant, so scores are locked.';
   end if;
   for k in select * from jsonb_array_elements(c.rubric -> a.round) loop
     v := new_scores -> (k ->> 'key');
@@ -302,6 +379,7 @@ begin
   perform atp_require_exec();
   select * into a from atp_assignments where id = assignment for update;
   if not found or a.recused or a.submitted_at is not null then raise exception 'That read is already finished or reassigned.'; end if;
+  if a.round <> 'application' then raise exception 'Interviews aren''t assigned, so there''s nothing to reassign.'; end if;
   if a.reviewer_id <> me() then perform atp_require_lead((select cycle_id from atp_applicants where id = a.applicant_id)); end if;
   pick := atp_pick_reader(a.applicant_id, a.round);
   if pick is null then raise exception 'Every reader is already assigned to this applicant. Add another reader in Setup first.'; end if;
@@ -319,6 +397,7 @@ begin
   select * into c from atp_cycles where id = p.cycle_id;
   perform atp_require_lead(p.cycle_id);
   if p.outcome <> 'active' or p.round <> c.round then raise exception 'This applicant isn''t in the current round.'; end if;
+  if p.round <> 'application' then raise exception 'For interviews, the extra interviewer picks the applicant themselves.'; end if;
   if atp_pending(p.id, p.round) then raise exception 'Wait for the current readers to finish first.'; end if;
   pick := atp_pick_reader(p.id, p.round);
   if pick is null then raise exception 'Every reader has already scored this applicant.'; end if;
@@ -336,7 +415,7 @@ begin
   if not found or c.round <> rnd or rnd = 'done' then raise exception 'This round was already closed. Refresh to see the result.'; end if;
   perform 1 from atp_applicants where cycle_id = cycle for update;
   select count(*) into missing from atp_applicants p where p.cycle_id = cycle and p.outcome = 'active' and p.round = rnd
-    and (atp_pending(p.id, rnd) or not exists (select 1 from atp_assignments a where a.applicant_id = p.id and a.round = rnd and a.submitted_at is not null));
+    and not atp_complete(p.id, rnd);
   if missing > 0 then raise exception '% applicant(s) still need a score before you can close this round.', missing; end if;
   if coalesce(array_length(advance, 1), 0) = 0 then raise exception 'Choose at least one applicant to move forward.'; end if;
   if exists (select 1 from unnest(advance) i where not exists (select 1 from atp_applicants p where p.id = i and p.cycle_id = cycle and p.outcome = 'active' and p.round = rnd)) then
@@ -351,7 +430,7 @@ begin
     outcome = case when p.id = any (advance) then (case when nxt = 'done' then 'accepted' else 'active' end) else 'rejected' end,
     round = case when p.id = any (advance) and nxt <> 'done' then nxt else p.round end
   where p.cycle_id = cycle and p.outcome = 'active' and p.round = rnd;
-  update atp_cycles set round = nxt, released = false where id = cycle;
+  update atp_cycles set round = nxt, released = (nxt <> 'done') where id = cycle;
 end $$;
 
 -- Undo the last cut, as long as nobody has been told and nobody has scored in the next round.
@@ -414,3 +493,11 @@ create policy atp_resume_insert on storage.objects for insert to authenticated w
 create policy atp_resume_update on storage.objects for update to authenticated using (bucket_id = 'atp-resumes' and public.atp_can_upload(name)) with check (bucket_id = 'atp-resumes' and public.atp_can_upload(name));
 create policy atp_resume_read on storage.objects for select to authenticated using (bucket_id = 'atp-resumes' and ((storage.foldername(name))[1] = (select auth.uid())::text or (select public.is_exec())));
 create policy atp_resume_delete on storage.objects for delete to authenticated using (bucket_id = 'atp-resumes' and (select public.is_exec()));
+
+-- ---------- Interview note files (private bucket, 5 MB each) ----------
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('atp-notes', 'atp-notes', false, 5242880, '{application/pdf,image/png,image/jpeg,image/webp,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document}') on conflict (id) do nothing;
+create policy atp_note_insert on storage.objects for insert to authenticated with check (bucket_id = 'atp-notes' and public.atp_can_edit_notes(public.atp_note_assignment(name)));
+create policy atp_note_read on storage.objects for select to authenticated using (bucket_id = 'atp-notes' and public.atp_can_read_note(name));
+create policy atp_note_delete on storage.objects for delete to authenticated using (bucket_id = 'atp-notes' and (public.atp_can_edit_notes(public.atp_note_assignment(name)) or public.atp_can_read_note(name) and exists (
+  select 1 from public.atp_assignments a join public.atp_applicants p on p.id = a.applicant_id join public.atp_cycles c on c.id = p.cycle_id where a.id = public.atp_note_assignment(objects.name) and c.deleting)));

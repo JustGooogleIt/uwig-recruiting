@@ -18,13 +18,16 @@ export interface Cycle {
 export interface Applicant {
   id: string; cycleId: string; name: string; email: string; classYear?: number; major?: string; source: 'form' | 'import';
   round: Round; outcome: 'active' | 'rejected' | 'withdrawn' | 'accepted'; technicalAt?: string; behavioralAt?: string; submittedAt: string;
+  /** Interview rounds where a lead accepted one interviewer's score. */
+  singleRounds: Round[];
 }
 /** Loaded one applicant at a time so the list stays light. */
 export interface ApplicantDetail { answers: Record<string, string>; linkedin?: string; resumePath?: string; resumeUrl?: string }
 export interface Assignment { id: string; applicantId: string; round: Round; reviewerId: string; practice: boolean; recused: boolean; submittedAt?: string }
 export interface ScoreRow { assignmentId: string; scores: Scores; note: string }
+export interface NoteFile { id: string; assignmentId: string; path: string; name: string; size: number }
 export interface Decision { id: string; applicantId: string; round: Round; decision: 'advance' | 'reject' | 'accept' | 'withdraw' | 'reinstate'; score?: number; rank?: number; reason?: string; decidedBy?: string; createdAt: string; notifiedAt?: string }
-export interface Snapshot { cycles: Cycle[]; cycle?: Cycle; applicants: Applicant[]; assignments: Assignment[]; scores: ScoreRow[]; decisions: Decision[] }
+export interface Snapshot { cycles: Cycle[]; cycle?: Cycle; applicants: Applicant[]; assignments: Assignment[]; scores: ScoreRow[]; files: NoteFile[]; decisions: Decision[] }
 
 export interface OpenCycle { id: string; name: string; opensAt: string; closesAt: string; questions: Question[]; accepting: boolean; domain: string }
 export interface MyApplication { name: string; classYear: number; major: string; linkedin?: string; answers: Record<string, string>; hasResume: boolean; submittedAt: string; updatedAt: string }

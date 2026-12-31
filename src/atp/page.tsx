@@ -7,6 +7,7 @@ import { AtpContext } from './context';
 import type { Snapshot } from './types';
 import { OverviewTab, StageHeader } from './overview';
 import { ScoreTab } from './score';
+import { InterviewTab } from './interview';
 import { RankingTab } from './ranking';
 import { EmailsTab, pendingBatches } from './emails';
 import { NewCycle, SetupTab } from './setup';
@@ -47,7 +48,7 @@ export function ApplicantsPage({ api }: { api: AtpApi }) {
   const mine = cycle.released ? snap.assignments.filter(a => a.reviewerId === me.id && a.round === r && !a.recused && !a.submittedAt && snap.applicants.find(p => p.id === a.applicantId)?.outcome === 'active').length : 0;
   const tabs = [
     ...(lead ? [{ id: 'overview', label: 'Overview' }] : []),
-    { id: 'score', label: r === 'application' || r === 'done' ? 'My reads' : 'My interviews', count: mine || undefined },
+    { id: 'score', label: r === 'application' || r === 'done' ? 'My reads' : 'Interviews', count: mine || undefined },
     { id: 'ranking', label: lead ? 'Ranking' : 'Results' },
     ...(lead ? [{ id: 'emails', label: 'Emails', count: pendingBatches(snap).length || undefined }, { id: 'setup', label: 'Setup' }] : [])];
   const tab = tabs.some(t => t.id === appTab) ? appTab! : tabs[0].id;
@@ -61,7 +62,7 @@ export function ApplicantsPage({ api }: { api: AtpApi }) {
         </StageHeader>
         <div role="tabpanel" aria-labelledby={`tab-${tab}`} className="tabpanel">
           {tab === 'overview' && <OverviewTab />}
-          {tab === 'score' && <ScoreTab />}
+          {tab === 'score' && (r === 'technical' || r === 'behavioral' ? <InterviewTab key={r} /> : <ScoreTab />)}
           {tab === 'ranking' && <RankingTab key={r} />}
           {tab === 'emails' && <EmailsTab />}
           {tab === 'setup' && <SetupTab key={cycle.id} />}

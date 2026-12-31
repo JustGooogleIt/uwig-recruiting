@@ -19,13 +19,14 @@ const pairsOf = p => { const by = {}; for (const x of p) (by[x.applicantId] ??= 
   ok('uneven count with 3 shared: loads within 1', Math.max(...l) - Math.min(...l) <= 1, l); }
 const rubric = { application: [{ key: 'a', weight: 2 }, { key: 'b', weight: 1 }], technical: [{ key: 't', weight: 1 }], behavioral: [{ key: 'h', weight: 1 }] };
 ok('weighted total', S.readTotal(rubric.application, { a: 9, b: 6 }) === 8); ok('no total until complete', S.readTotal(rubric.application, { a: 9 }) === undefined);
-{ const mk = (id, round, outcome = 'active') => ({ id, name: id, round, outcome });
+{ const mk = (id, round, outcome = 'active') => ({ id, name: id, round, outcome, singleRounds: ['technical', 'behavioral'] });
   const as = (id, app, round, rev, sub = true) => ({ id, applicantId: app, round, reviewerId: rev, recused: false, submittedAt: sub ? 'x' : undefined });
   const s = { cycle: { rubric, roundWeights: { application: 1, technical: 1, behavioral: 2 }, adjustReaders: false }, applicants: [mk('x', 'behavioral'), mk('y', 'technical'), mk('w', 'technical', 'withdrawn')],
     assignments: [as('1', 'x', 'application', 'r1'), as('2', 'x', 'application', 'r2'), as('3', 'x', 'technical', 'r1'), as('4', 'x', 'behavioral', 'r1'), as('5', 'y', 'application', 'r1'), as('6', 'y', 'technical', 'r1', false)],
     scores: [['1', { a: 8, b: 8 }], ['2', { a: 6, b: 6 }], ['3', { t: 9 }], ['4', { h: 10 }], ['5', { a: 5, b: 5 }]].map(([assignmentId, scores]) => ({ assignmentId, scores, note: '' })) };
   const a = S.rankRound(s, 'application'), b = S.rankRound(s, 'behavioral'), t = S.rankRound(s, 'technical');
   ok('two readers are averaged', a[0].overall === 7 && a[0].gap === 2); ok('rounds combine by weight: (7+9+2×10)/4 = 9', b.length === 1 && b[0].overall === 9);
+  s.applicants[0].singleRounds = []; ok('one interview score isn\'t enough unless a lead accepts it', S.rankRound(s, 'behavioral')[0].overall === undefined);
   ok('unfinished applicant has no rank; withdrawn one is left out', t.length === 2 && t[1].overall === undefined && t[1].rank === undefined); }
 { // Simulated season: known quality, one harsh and one lenient reader. Correction should recover both.
   const truth = {}, bias = { r1: -1.4, r2: 1.2, r3: 0, r4: .2, r5: 0, r6: 0 }; apps(120).forEach(a => truth[a] = 5.5 + 1.5 * gauss());

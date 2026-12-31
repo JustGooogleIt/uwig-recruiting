@@ -5,7 +5,8 @@ import { Badge, Button, Confirm, Empty, Icon, Progress } from '../ui/kit';
 import { dateKey, fmtDateTime, timeKey, zonedToISO } from '../domain/time';
 import { byline, useAtp } from './context';
 import { BAND } from './defaults';
-import { readTotal, readingOrder } from './scoring';
+import { readTotal, readingOrder, scoresNeeded } from './scoring';
+import { NoteFiles } from './files';
 import type { Applicant, ApplicantDetail, Assignment, Criterion, Round, Scores } from './types';
 
 export function useDetail(id?: string) {
@@ -69,13 +70,15 @@ export function ScoreTab() {
 /** Unsubmitted scores typed in this tab, so leaving an applicant and coming back shows the latest draft. */
 const localDrafts = new Map<string, { scores: Scores; note: string }>();
 
-function Reader({ asg, a, round, onNext }: { asg: Assignment; a: Applicant; round: Round; onNext: () => void }) {
+export function Reader({ asg, a, round, onNext }: { asg: Assignment; a: Applicant; round: Round; onNext: () => void }) {
+  const interview = round !== 'application';
   const { api, snap, cycle, run, busy } = useAtp(); const { toast, tz } = useApp();
   const { detail, err } = useDetail(a.id);
   const saved = localDrafts.get(asg.id) ?? snap.scores.find(s => s.assignmentId === asg.id);
   const [scores, setScores] = React.useState<Scores>(saved?.scores ?? {}), [note, setNote] = React.useState(saved?.note ?? '');
   const [recuse, setRecuse] = React.useState(false), [draft, setDraft] = React.useState<'none' | 'saved' | 'saving' | 'dirty' | 'failed'>(saved ? 'saved' : 'none');
-  const locked = !!asg.submittedAt && !snap.assignments.some(x => x.applicantId === a.id && x.round === round && !x.recused && !x.submittedAt);
+  const peers = snap.assignments.filter(x => x.applicantId === a.id && x.round === round && !x.recused);
+  const locked = !!asg.submittedAt && peers.every(x => x.submittedAt) && peers.length >= scoresNeeded(a, round);
   const criteria = cycle.rubric[round], total = readTotal(criteria, scores), done = criteria.every(c => scores[c.key] !== undefined);
   const live = React.useRef({ scores, note, dirty: false }); live.current.scores = scores; live.current.note = note;
   React.useEffect(() => { if (live.current.dirty) localDrafts.set(asg.id, { scores, note }); }, [scores, note, asg.id]);
@@ -104,13 +107,16 @@ function Reader({ asg, a, round, onNext }: { asg: Assignment; a: Applicant; roun
     </article>
     <form className="atp-panel" onSubmit={e => { e.preventDefault(); submit(); }} aria-label="Scores">
       {criteria.map(c => <ScoreInput key={c.key} c={c} value={scores[c.key]} disabled={locked} onChange={v => set(c.key, v)} />)}
-      <label className="atp-note"><span>Notes for the final discussion</span><textarea className="input" rows={3} maxLength={4000} value={note} disabled={locked} onChange={e => { setNote(e.target.value); change(); }} /></label>
+      <label className="atp-note"><span>{interview ? 'Interview notes' : 'Notes for the final discussion'}</span><textarea className="input" rows={interview ? 6 : 3} maxLength={4000} value={note} disabled={locked} onChange={e => { setNote(e.target.value); change(); }} /></label>
+      {interview && <NoteFiles assignmentId={asg.id} edit />}
       <div className="atp-total"><span><strong>{total === undefined ? '–' : total.toFixed(1)}</strong> your score</span>
-        {locked ? <Badge tone="neutral">Locked</Badge> : <Button type="submit" variant="primary" disabled={busy || !done}>{asg.submittedAt ? 'Update score' : 'Submit and next'}</Button>}</div>
-      <div className="row-between small muted"><span role="status">{locked ? 'Everyone has scored this applicant.' : asg.submittedAt ? 'Submitted. You can change it until your co-readers finish.' : draft === 'failed' ? 'Draft not saved. Check your connection.' : draft === 'none' ? 'Only you can see your scores for now.' : draft === 'saved' ? 'Draft saved' : 'Saving…'}</span>
-        {!asg.submittedAt && <button type="button" className="linkish" onClick={() => setRecuse(true)}>I know this person</button>}</div>
+        {locked ? <Badge tone="neutral">Locked</Badge> : <Button type="submit" variant="primary" disabled={busy || !done}>{asg.submittedAt ? 'Update score' : interview ? 'Submit score' : 'Submit and next'}</Button>}</div>
+      <div className="row-between small muted"><span role="status">{locked ? interview ? 'This applicant has all their scores.' : 'Everyone has scored this applicant.' : asg.submittedAt ? `Submitted. You can change it until your co-${interview ? 'interviewer' : 'reader'} finishes.` : draft === 'failed' ? 'Draft not saved. Check your connection.' : draft === 'none' ? 'Only you can see your scores for now.' : draft === 'saved' ? 'Draft saved' : 'Saving…'}</span>
+        {!asg.submittedAt && <button type="button" className="linkish" onClick={() => setRecuse(true)}>{interview ? 'Remove from my list' : 'I know this person'}</button>}</div>
     </form>
-    {recuse && <Confirm title={`Step aside from ${a.name}?`} confirmLabel="Step aside" onClose={() => setRecuse(false)} onConfirm={async () => { live.current.dirty = false; localDrafts.delete(asg.id); if (await run(() => api.reassign(asg.id), 'Moved to another reader.')) onNext(); }}
+    {recuse && interview && <Confirm danger title={`Remove ${a.name} from your list?`} confirmLabel="Remove" onClose={() => setRecuse(false)} onConfirm={async () => { live.current.dirty = false; localDrafts.delete(asg.id); await queue.current; if (await run(() => api.dropInterview(asg.id), 'Removed from your list.')) onNext(); }}
+      body={<p>Use this if you picked the wrong person. Your draft score, notes and attachments for them will be deleted.</p>} />}
+    {recuse && !interview && <Confirm title={`Step aside from ${a.name}?`} confirmLabel="Step aside" onClose={() => setRecuse(false)} onConfirm={async () => { live.current.dirty = false; localDrafts.delete(asg.id); if (await run(() => api.reassign(asg.id), 'Moved to another reader.')) onNext(); }}
       body={<p>Use this if you're friends, roommates, dating, related, or have worked closely together. Another reader will take over, and your draft will be deleted.</p>} />}
   </>;
 }

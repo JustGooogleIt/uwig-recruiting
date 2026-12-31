@@ -2,7 +2,7 @@
 import { rng } from '../domain/ids';
 import type { AtpApi } from './api';
 import { DEFAULT_QUESTIONS, DEFAULT_RUBRIC } from './defaults';
-import { planReads, rankRound, round2 } from './scoring';
+import { planReads, rankRound, round2, scoresNeeded } from './scoring';
 import { ROUNDS } from './types';
 import type { Applicant, ApplicantDetail, Assignment, Cycle, Round, Snapshot } from './types';
 
@@ -27,17 +27,17 @@ const BIAS = [0, -1.5, 0.3, 0.1, 1.0, 0];
 
 function make(stage: DemoStage): { s: Snapshot; details: Map<string, ApplicantDetail>; hidden: Snapshot['scores'] } {
   const R = rng(2027), day = 86400000, now = Date.now(), iso = (d: number) => new Date(now + d * day).toISOString(), g = () => (R.next() + R.next() + R.next() + R.next() - 2) * 1.7;
-  const cycle: Cycle = { id: 'c1', name: 'Winter 2027', opensAt: iso(-9), closesAt: iso(stage === 'open' ? 2 : -0.2), published: true, round: 'application', targetSize: 20, leadIds: ['e1'], released: !['open', 'plan'].includes(stage), reviewerIds: DEMO_EXEC.map(e => e.id), questions: DEFAULT_QUESTIONS, rubric: DEFAULT_RUBRIC, roundWeights: { application: 1, technical: 1, behavioral: 1 }, adjustReaders: false, bookingUrl: 'https://example.com/uwig-interviews', emails: {}, createdAt: iso(-10) };
+  const cycle: Cycle = { id: 'c1', name: 'Winter 2027', opensAt: iso(-9), closesAt: iso(stage === 'open' ? 2 : -0.2), published: true, round: 'application', targetSize: 20, leadIds: ['e1', 'e2', 'e3'], released: !['open', 'plan'].includes(stage), reviewerIds: DEMO_EXEC.map(e => e.id), questions: DEFAULT_QUESTIONS, rubric: DEFAULT_RUBRIC, roundWeights: { application: 1, technical: 1, behavioral: 1 }, adjustReaders: false, bookingUrl: 'https://example.com/uwig-interviews', emails: {}, createdAt: iso(-10) };
   const details = new Map<string, ApplicantDetail>(), q = new Map<string, Record<string, number>>(), used = new Set<string>();
   const count = stage === 'open' ? 83 : 120, applicants: Applicant[] = [];
   while (applicants.length < count) {
     const f = R.pick(FIRST), l = R.pick(LAST), name = `${f} ${l}`; if (used.has(name)) continue; used.add(name);
     const id = 'a' + applicants.length, base = 5.6 + g() * 1.5, k = { experience: base + g(), passion: base + g(), commitment: 6 + g() * 1.3, growth: 6.2 + g() * 1.3, interview: base + g() * 0.9 }; q.set(id, k);
-    applicants.push({ id, cycleId: 'c1', name, email: `${f}${l}`.toLowerCase().slice(0, 9) + R.int(10, 99) + '@example.edu', classYear: R.pick([2028, 2029, 2029, 2030, 2030, 2030]), major: R.pick(MAJORS), source: 'form', round: 'application', outcome: 'active', submittedAt: iso(-1 - R.next() * 7) });
+    applicants.push({ id, cycleId: 'c1', name, email: `${f}${l}`.toLowerCase().slice(0, 9) + R.int(10, 99) + '@example.edu', classYear: R.pick([2028, 2029, 2029, 2030, 2030, 2030]), major: R.pick(MAJORS), source: 'form', round: 'application', outcome: 'active', singleRounds: [], submittedAt: iso(-1 - R.next() * 7) });
     const pick = (c: string, v: number) => R.pick(T[c][v < 4.6 ? 0 : v < 7 ? 1 : 2]);
     details.set(id, { answers: { experience: pick('experience', k.experience), pitch: pick('pitch', k.passion), commitment: pick('commitment', k.commitment), growth: pick('growth', k.growth) }, resumePath: 'demo' });
   }
-  const s: Snapshot = { cycles: [cycle], cycle, applicants, assignments: [], scores: [], decisions: [] }; let n = 0;
+  const s: Snapshot = { cycles: [cycle], cycle, applicants, assignments: [], scores: [], files: [], decisions: [] }; let n = 0;
   const assign = (r: Round, practice: number) => { const prior = new Map<string, Set<string>>(); for (const a of s.assignments) prior.set(a.applicantId, (prior.get(a.applicantId) ?? new Set()).add(a.reviewerId));
     for (const p of planReads(applicants.filter(a => a.round === r && a.outcome === 'active').map(a => a.id), cycle.reviewerIds, { practice, prior, random: R.next })) s.assignments.push({ id: 's' + n++, ...p, round: r, recused: false }); };
   const NOTES = ['Strong on numbers. Ask how they picked the comparison.', 'Good answer on time. Would follow up on the job.', 'Pitch is thin, but clearly motivated.', 'Knows exactly what they want to learn.', 'Hard to tell what they did versus the team.', ''];
@@ -47,7 +47,11 @@ function make(stage: DemoStage): { s: Snapshot; details: Map<string, ApplicantDe
   const all = (r: Round) => s.assignments.filter(a => a.round === r);
   if (stage !== 'open' && stage !== 'plan') { assign('application', stage === 'reading' ? 3 : 0); const list = all('application'); if (stage === 'reading') { const pace = [0.45, 0.8, 0.6, 1, 0.35, 0.7]; for (const e of DEMO_EXEC) { const m = list.filter(a => a.reviewerId === e.id); m.slice(0, Math.round(m.length * pace[+e.id.slice(1) - 1])).forEach(score); } } else list.forEach(score); }
   const slots = (key: 'technicalAt' | 'behavioralAt') => { let i = 0; const d0 = new Date(now + 2 * day); d0.setHours(16, 0, 0, 0); for (const a of applicants) if (a.outcome === 'active') { a[key] = new Date(+d0 + Math.floor(i / 24) * day + Math.floor((i % 24) / 3) * 1500000).toISOString(); i++; } };
-  if (stage === 'interviews' || stage === 'final') { cut('application', 48); assign('technical', 0); slots('technicalAt'); const l = all('technical'); (stage === 'final' ? l : l.filter((a, i) => i % 3 === 0 && a.reviewerId !== 'e1')).forEach(score); }
+  if (stage === 'interviews' || stage === 'final') { cut('application', 48); assign('technical', 0); slots('technicalAt');
+    // Midway through: about half the applicants are finished, some have one interviewer, the rest have none.
+    if (stage === 'interviews') { const order = applicants.filter(a => a.outcome === 'active').map(a => a.id), seen = new Map<string, number>(); s.assignments = s.assignments.filter(a => { if (a.round !== 'technical') return true; const i = order.indexOf(a.applicantId), k = seen.get(a.applicantId) ?? 0; seen.set(a.applicantId, k + 1); return i < 24 || (i < 31 && k === 0 && a.reviewerId !== 'e1'); }); }
+    all('technical').forEach(score);
+    for (const a of all('technical').slice(0, 9)) s.files.push({ id: 'f' + n++, assignmentId: a.id, path: 'demo/' + n, name: R.pick(['interview notes.pdf', 'IMG_2041.jpg', 'whiteboard.jpg']), size: R.int(200, 2400) * 1024 }); }
   if (stage === 'final') { cut('technical', 31); assign('behavioral', 0); slots('behavioralAt'); all('behavioral').forEach(score); }
   return { s, details, hidden: s.scores };
 }
@@ -61,10 +65,10 @@ export function demoStore(stage: DemoStage): (meId: string) => AtpApi {
   const add = (app: string, r: Round) => s.assignments.push({ id: 'n' + n++, applicantId: app, round: r, reviewerId: least(app, r), practice: false, recused: false });
   return meId => ({
     demo: true,
-    async load() { await wait(); if (!s.cycle) return { cycles: [], applicants: [], assignments: [], scores: [], decisions: [] };
+    async load() { await wait(); if (!s.cycle) return { cycles: [], applicants: [], assignments: [], scores: [], files: [], decisions: [] };
       // Same rule as the database: other people's scores stay hidden until everyone on that applicant has finished.
-      const c = s.cycle, lead = c.leadIds.includes(meId), open = (id: string) => { const a = find(id); return !!a && (a.reviewerId === meId || ((lead || a.round !== c.round) && live(a.applicantId, a.round).every(x => x.submittedAt))); };
-      return JSON.parse(JSON.stringify({ ...s, cycles: [c], assignments: s.assignments.filter(a => lead || c.released || a.round !== c.round), scores: hidden.filter(x => open(x.assignmentId)) })); },
+      const c = s.cycle, lead = c.leadIds.includes(meId), open = (id: string) => { const a = find(id); return !!a && (a.reviewerId === meId || ((lead || a.round !== c.round) && live(a.applicantId, a.round).every(x => x.submittedAt) && live(a.applicantId, a.round).length >= scoresNeeded(s.applicants.find(p => p.id === a.applicantId)!, a.round))); };
+      return JSON.parse(JSON.stringify({ ...s, cycles: [c], assignments: s.assignments.filter(a => lead || c.released || a.round !== c.round), scores: hidden.filter(x => open(x.assignmentId)), files: s.files.filter(x => open(x.assignmentId)) })); },
     async detail(id) { await wait(); return details.get(id)!; }, async resumeLink() { return 'demo'; },
     async createCycle(c) { s.cycle = { ...c, id: 'c2', round: 'application', published: false, released: false, createdAt: new Date().toISOString() } as Cycle; s.applicants.length = 0; s.assignments.length = 0; s.decisions.length = 0; return 'c2'; },
     async updateCycle(_i, c) { Object.assign(s.cycle!, c); }, async deleteCycle() { s.cycle = undefined; },
@@ -74,7 +78,11 @@ export function demoStore(stage: DemoStage): (meId: string) => AtpApi {
     async saveScore(id, scores, note, submit) { const row = hidden.find(x => x.assignmentId === id); if (row) { row.scores = { ...scores }; row.note = note; } else hidden.push({ assignmentId: id, scores: { ...scores }, note }); if (submit) find(id).submittedAt = new Date().toISOString(); },
     async reassign(id) { const a = find(id); add(a.applicantId, a.round); a.recused = true; },
     async addReader(app) { add(app, s.cycle!.round as Round); },
-    async finalize(_c, r, adv, snap) { const last = r === 'behavioral', next = ROUNDS[ROUNDS.indexOf(r) + 1]; for (const a of s.applicants) if (a.outcome === 'active' && a.round === r) { const yes = adv.includes(a.id); s.decisions.push({ id: 'd' + n++ + r, applicantId: a.id, round: r, decision: yes ? last ? 'accept' : 'advance' : 'reject', ...snap[a.id], decidedBy: meId, createdAt: new Date().toISOString() }); if (!yes) a.outcome = 'rejected'; else if (last) a.outcome = 'accepted'; else a.round = next; } s.cycle!.round = last ? 'done' : next; s.cycle!.released = false; },
+    async startInterview(app) { const r = s.cycle!.round as Round, had = live(app, r).find(a => a.reviewerId === meId); if (had) return had.id; const id = 'n' + n++; s.assignments.push({ id, applicantId: app, round: r, reviewerId: meId, practice: false, recused: false }); return id; },
+    async dropInterview(id) { s.assignments = s.assignments.filter(a => a.id !== id); s.files = s.files.filter(f => f.assignmentId !== id); },
+    async acceptSingle(app) { const a = s.applicants.find(x => x.id === app)!; a.singleRounds.push(s.cycle!.round as Round); },
+    async addFile(assignmentId, f) { s.files.push({ id: 'f' + n++, assignmentId, path: 'demo/' + n, name: f.name, size: f.size }); }, async removeFile(f) { s.files = s.files.filter(x => x.id !== f.id); }, async fileLinks() { return {}; },
+    async finalize(_c, r, adv, snap) { const last = r === 'behavioral', next = ROUNDS[ROUNDS.indexOf(r) + 1]; for (const a of s.applicants) if (a.outcome === 'active' && a.round === r) { const yes = adv.includes(a.id); s.decisions.push({ id: 'd' + n++ + r, applicantId: a.id, round: r, decision: yes ? last ? 'accept' : 'advance' : 'reject', ...snap[a.id], decidedBy: meId, createdAt: new Date().toISOString() }); if (!yes) a.outcome = 'rejected'; else if (last) a.outcome = 'accepted'; else a.round = next; } s.cycle!.round = last ? 'done' : next; s.cycle!.released = !last; },
     async reopen() { const c = s.cycle!, prev: Round = c.round === 'done' ? 'behavioral' : ROUNDS[ROUNDS.indexOf(c.round) - 1]; if (s.decisions.some(d => d.round === prev && d.notifiedAt)) throw new Error('Applicants have been emailed about this cut, so it can\'t be undone.');
       s.assignments = s.assignments.filter(a => a.round !== c.round); for (const a of s.applicants) { if (a.round === c.round) a.round = prev; if (a.round === prev && (a.outcome === 'rejected' || a.outcome === 'accepted')) a.outcome = 'active'; } s.decisions = s.decisions.filter(d => d.round !== prev); c.round = prev; c.released = true; },
     async setOutcome(id, o, why) { const a = s.applicants.find(x => x.id === id)!; a.outcome = o; s.decisions.push({ id: 'd' + n++, applicantId: id, round: a.round, decision: o === 'withdrawn' ? 'withdraw' : o === 'active' ? 'reinstate' : 'accept', reason: why || undefined, decidedBy: meId, createdAt: new Date().toISOString() }); },
