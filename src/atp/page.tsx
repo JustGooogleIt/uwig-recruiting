@@ -1,12 +1,11 @@
 // Applicants: the exec side of ATP admissions.
 import React from 'react';
 import { useApp } from '../app/store';
-import { Badge, Button, Empty, PageHead, Select, Tabs } from '../ui/kit';
+import { Button, Empty, PageHead, Select, Tabs } from '../ui/kit';
 import type { AtpApi } from './api';
 import { AtpContext } from './context';
 import type { Snapshot } from './types';
-import { ROUND_LABEL } from './types';
-import { OverviewTab } from './overview';
+import { OverviewTab, StageHeader } from './overview';
 import { ScoreTab } from './score';
 import { RankingTab } from './ranking';
 import { EmailsTab, pendingBatches } from './emails';
@@ -14,7 +13,7 @@ import { NewCycle, SetupTab } from './setup';
 import { ApplicantDrawer } from './drawer';
 
 export function ApplicantsPage({ api }: { api: AtpApi }) {
-  const { me, toast, tab: appTab, setTab } = useApp();
+  const { db, me, toast, tab: appTab, setTab } = useApp();
   const [snap, setSnap] = React.useState<Snapshot | null>(null);
   const [err, setErr] = React.useState('');
   const [busy, setBusy] = React.useState(false);
@@ -43,20 +42,23 @@ export function ApplicantsPage({ api }: { api: AtpApi }) {
   if (!snap.cycle || creating) return <NewCycle api={api} previous={snap.cycle} onCancel={snap.cycle ? () => setCreating(false) : undefined} onDone={async id => { setCreating(false); setTab('setup'); await refresh(id); }} />;
 
   const cycle = snap.cycle, r = cycle.round;
-  const mine = snap.assignments.filter(a => a.reviewerId === me.id && a.round === r && !a.recused && !a.submittedAt && snap.applicants.find(p => p.id === a.applicantId)?.outcome === 'active').length;
-  const known = ['overview', 'score', 'ranking', 'emails', 'setup'];
-  const tab = known.includes(appTab ?? '') ? appTab! : 'overview';
+  const activeLeads = db.members.filter(m => cycle.leadIds.includes(m.id) && m.role === 'exec' && m.active !== false);
+  const lead = cycle.leadIds.includes(me.id) || !activeLeads.length;
+  const mine = cycle.released ? snap.assignments.filter(a => a.reviewerId === me.id && a.round === r && !a.recused && !a.submittedAt && snap.applicants.find(p => p.id === a.applicantId)?.outcome === 'active').length : 0;
+  const tabs = [
+    ...(lead ? [{ id: 'overview', label: 'Overview' }] : []),
+    { id: 'score', label: r === 'application' || r === 'done' ? 'My reads' : 'My interviews', count: mine || undefined },
+    { id: 'ranking', label: lead ? 'Ranking' : 'Results' },
+    ...(lead ? [{ id: 'emails', label: 'Emails', count: pendingBatches(snap).length || undefined }, { id: 'setup', label: 'Setup' }] : [])];
+  const tab = tabs.some(t => t.id === appTab) ? appTab! : tabs[0].id;
   return (
-    <AtpContext.Provider value={{ api, snap, cycle, busy, run, refresh, open: setOpenId, tab, setTab }}>
+    <AtpContext.Provider value={{ lead, api, snap, cycle, busy, run, refresh, open: setOpenId, tab, setTab }}>
       <div className="page">
-        <PageHead title="ATP applicants" sub={<>{cycle.name} <Badge tone={r === 'done' ? 'green' : 'purple'}>{ROUND_LABEL[r]}</Badge></>}
-          actions={<>
-            {snap.cycles.length > 1 && <Select ariaLabel="Recruiting cycle" value={cycle.id} onChange={id => { refresh(id).catch(() => {}); }} options={snap.cycles.map(c => ({ value: c.id, label: c.name }))} />}
-            {r === 'done' && <Button icon="plus" onClick={() => setCreating(true)}>New cycle</Button>}
-          </>} />
-        <Tabs label="ATP applicants" value={tab} onChange={setTab} tabs={[
-          { id: 'overview', label: 'Overview' }, { id: 'score', label: r === 'application' || r === 'done' ? 'My reads' : 'My interviews', count: mine || undefined },
-          { id: 'ranking', label: 'Ranking' }, { id: 'emails', label: 'Emails', count: pendingBatches(snap).length || undefined }, { id: 'setup', label: 'Setup' }]} />
+        <StageHeader actions={<>
+          {snap.cycles.length > 1 && <Select ariaLabel="Recruiting cycle" value={cycle.id} onChange={id => { refresh(id).catch(() => {}); }} options={snap.cycles.map(c => ({ value: c.id, label: c.name }))} />}
+          {r === 'done' && lead && <Button icon="plus" onClick={() => setCreating(true)}>New cycle</Button>}</>}>
+          <Tabs label="ATP admissions" value={tab} onChange={setTab} tabs={tabs} />
+        </StageHeader>
         <div role="tabpanel" aria-labelledby={`tab-${tab}`} className="tabpanel">
           {tab === 'overview' && <OverviewTab />}
           {tab === 'score' && <ScoreTab />}

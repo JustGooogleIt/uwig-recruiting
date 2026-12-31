@@ -17,11 +17,11 @@ const DateTime = ({ id, value, onChange, tz, disabled }: { id: string; value: st
 };
 
 export function NewCycle({ api, previous, onDone, onCancel }: { api: AtpApi; previous?: Cycle; onDone: (id: string) => void; onCancel?: () => void }) {
-  const { tz, db, toast } = useApp(); const today = todayKey(tz);
+  const { tz, db, toast, me } = useApp(); const today = todayKey(tz);
   const [name, setName] = React.useState(''), [opens, setOpens] = React.useState(zonedToISO(today, '09:00', tz)), [closes, setCloses] = React.useState(zonedToISO(addDays(today, 10), '23:59', tz)), [size, setSize] = React.useState(previous?.targetSize ?? 20), [busy, setBusy] = React.useState(false);
   const ok = name.trim() && closes > opens;
   const save = async () => { setBusy(true); try {
-    onDone(await api.createCycle({ name: name.trim(), opensAt: opens, closesAt: closes, targetSize: size, reviewerIds: db.members.filter(m => m.role === 'exec' && m.active !== false).map(m => m.id), questions: previous?.questions ?? DEFAULT_QUESTIONS, rubric: previous?.rubric ?? DEFAULT_RUBRIC, roundWeights: previous?.roundWeights ?? { application: 1, technical: 1, behavioral: 1 }, adjustReaders: false, bookingUrl: undefined, emails: previous?.emails ?? {} }));
+    onDone(await api.createCycle({ name: name.trim(), opensAt: opens, closesAt: closes, targetSize: size, reviewerIds: db.members.filter(m => m.role === 'exec' && m.active !== false).map(m => m.id), questions: previous?.questions ?? DEFAULT_QUESTIONS, rubric: previous?.rubric ?? DEFAULT_RUBRIC, roundWeights: previous?.roundWeights ?? { application: 1, technical: 1, behavioral: 1 }, adjustReaders: false, leadIds: [me.id], bookingUrl: undefined, emails: previous?.emails ?? {} }));
   } catch (e) { toast({ text: e instanceof Error ? e.message : 'Could not create the cycle.', tone: 'error' }); setBusy(false); } };
   return <div className="page narrow"><PageHead title="Start an ATP cycle" sub="Set the basics now. You can check the questions, rubric and readers before publishing." />
     <Section title="Basics"><div className="form-grid">
@@ -36,12 +36,12 @@ export function SetupTab() {
   const { api, snap, cycle, run, busy, refresh } = useAtp(); const { tz, db, toast } = useApp();
   const [f, setF] = React.useState<Cycle>(cycle), [del, setDel] = React.useState(false), [pub, setPub] = React.useState(false);
   const set = (p: Partial<Cycle>) => setF(x => ({ ...x, ...p }));
-  const KEYS = ['name', 'opensAt', 'closesAt', 'targetSize', 'reviewerIds', 'questions', 'rubric', 'roundWeights', 'bookingUrl'] as const;
+  const KEYS = ['name', 'opensAt', 'closesAt', 'targetSize', 'reviewerIds', 'leadIds', 'questions', 'rubric', 'roundWeights', 'bookingUrl'] as const;
   const changed = KEYS.filter(k => JSON.stringify(f[k] ?? null) !== JSON.stringify(cycle[k] ?? null));
   const started = snap.assignments.length > 0, scored = (r: Round) => snap.assignments.some(a => a.round === r && a.submittedAt), applied = snap.applicants.some(a => a.source === 'form');
   const badLink = !!f.bookingUrl && !/^https:\/\/\S+$/.test(f.bookingUrl), badDates = f.closesAt <= f.opensAt;
   const save = () => run(() => api.updateCycle(cycle.id, Object.fromEntries(changed.map(k => [k, f[k] === '' ? undefined : f[k]])) as CycleInput), 'Setup saved.');
-  const execs = db.members.filter(m => m.role === 'exec' && (m.active !== false || f.reviewerIds.includes(m.id)));
+  const execs = db.members.filter(m => m.role === 'exec' && (m.active !== false || f.reviewerIds.includes(m.id) || f.leadIds.includes(m.id)));
   const exportCsv = () => {
     const cell = (v: unknown) => { const s = String(v ?? ''); return `"${(/^[=+\-@\t\r]/.test(s) ? "'" + s : s).replace(/"/g, '""')}"`; };
     const by = ROUNDS.map(r => new Map(rankRound(snap, r).map(x => [x.applicant.id, x])));
@@ -62,6 +62,9 @@ export function SetupTab() {
     <Section title="Readers and interviewers" aside={<span className="muted small">{f.reviewerIds.length} chosen</span>} id="su-r">
       <div className="atp-people">{execs.map(m => { const on = f.reviewerIds.includes(m.id); return <label key={m.id} className={`check ${on ? 'on' : ''}`}><input type="checkbox" checked={on} onChange={() => set({ reviewerIds: on ? f.reviewerIds.filter(x => x !== m.id) : [...f.reviewerIds, m.id] })} />{m.name}</label>; })}</div>
       <p className="muted small">Only members with the exec role can read applications. Add exec in Administration.{started && ' Changes here affect new assignments only.'}</p></Section>
+    <Section title="Leads" aside={<span className="muted small">{f.leadIds.length} chosen</span>} id="su-l">
+      <div className="atp-people">{execs.map(m => { const on = f.leadIds.includes(m.id); return <label key={m.id} className={`check ${on ? 'on' : ''}`}><input type="checkbox" checked={on} disabled={on && f.leadIds.length === 1} onChange={() => set({ leadIds: on ? f.leadIds.filter(x => x !== m.id) : [...f.leadIds, m.id] })} />{m.name}</label>; })}</div>
+      <p className="muted small">Leads release lists, make cuts, send decisions and change this page. Everyone else only reads and scores. Two leads is a good number, so one can cover for the other.</p></Section>
     <RubricEditor f={f} set={set} scored={scored} weightsLocked={cycle.round !== 'application'} />
     <QuestionEditor qs={f.questions} rubric={f.rubric} locked={applied} onChange={questions => set({ questions })} />
     {cycle.round === 'application' && !started && <ImportBox />}

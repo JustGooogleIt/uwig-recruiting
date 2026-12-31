@@ -2,7 +2,7 @@
 import { fromRow, supabase, toRow } from '../app/sync';
 import type { ApplicantDetail, Cycle, PlanPair, Round, Scores, Snapshot } from './types';
 
-export type CycleInput = Partial<Omit<Cycle, 'id' | 'round' | 'createdAt'>>;
+export type CycleInput = Partial<Omit<Cycle, 'id' | 'round' | 'released' | 'createdAt'>>;
 export interface ImportRow { name: string; email: string; classYear?: string; major?: string; linkedin?: string; resumeUrl?: string; answers: Record<string, string> }
 export interface AtpApi {
   demo?: boolean;
@@ -14,6 +14,9 @@ export interface AtpApi {
   deleteCycle(id: string): Promise<void>;
   importRows(cycleId: string, rows: ImportRow[]): Promise<number>;
   assign(cycleId: string, pairs: PlanPair[]): Promise<void>;
+  swap(assignmentId: string, reviewerId: string): Promise<void>;
+  clearPlan(cycleId: string): Promise<void>;
+  release(cycleId: string): Promise<void>;
   saveScore(assignmentId: string, scores: Scores, note: string, submit: boolean): Promise<void>;
   reassign(assignmentId: string): Promise<void>;
   addReader(applicantId: string): Promise<void>;
@@ -39,7 +42,14 @@ async function all<T>(q: (from: number, to: number) => PromiseLike<Res>): Promis
 }
 const rpc = async (fn: string, args: Raw) => must<unknown>(await supabase.rpc(fn, args));
 
-export const supabaseApi: AtpApi = {
+export const supabaseApi: AtpApi & { waiting(meId: string): Promise<number> } = {
+  /** Released applicants this exec still has to score. */
+  async waiting(meId) {
+    const { data: c } = await supabase.from('atp_cycles').select('id,round').eq('released', true).neq('round', 'done').order('created_at', { ascending: false }).limit(1).maybeSingle();
+    if (!c) return 0;
+    const { count } = await supabase.from('atp_assignments').select('id,atp_applicants!inner(cycle_id,outcome)', { count: 'exact', head: true }).eq('reviewer_id', meId).eq('round', c.round as string).eq('recused', false).is('submitted_at', null).eq('atp_applicants.cycle_id', c.id as string).eq('atp_applicants.outcome', 'active');
+    return count ?? 0;
+  },
   async load(cycleId) {
     const cycles = await all<Cycle>((a, b) => supabase.from('atp_cycles').select('*').order('created_at', { ascending: false }).range(a, b));
     const cycle = cycles.find(c => c.id === cycleId) ?? cycles[0];
@@ -67,6 +77,9 @@ export const supabaseApi: AtpApi = {
   },
   async importRows(cycle, rows) { return await rpc('atp_import', { cycle, rows }) as number; },
   async assign(cycle, pairs) { await rpc('atp_assign', { cycle, pairs }); },
+  async swap(assignment, new_reviewer) { await rpc('atp_swap', { assignment, new_reviewer }); },
+  async clearPlan(cycle) { await rpc('atp_clear_plan', { cycle }); },
+  async release(cycle) { await rpc('atp_release', { cycle }); },
   async saveScore(assignment, new_scores, new_note, submit) { await rpc('atp_save_score', { assignment, new_scores, new_note, submit }); },
   async reassign(assignment) { await rpc('atp_reassign', { assignment }); },
   async addReader(applicant) { await rpc('atp_add_reader', { applicant }); },

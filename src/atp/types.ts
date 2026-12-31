@@ -12,7 +12,7 @@ export type Scores = Record<string, number>;
 
 export interface Cycle {
   id: string; name: string; opensAt: string; closesAt: string; published: boolean; round: CycleRound; targetSize: number;
-  reviewerIds: string[]; questions: Question[]; rubric: Rubric; roundWeights: Record<Round, number>; adjustReaders: boolean;
+  reviewerIds: string[]; leadIds: string[]; released: boolean; questions: Question[]; rubric: Rubric; roundWeights: Record<Round, number>; adjustReaders: boolean;
   bookingUrl?: string; emails: Record<string, { subject: string; body: string }>; createdAt: string;
 }
 export interface Applicant {

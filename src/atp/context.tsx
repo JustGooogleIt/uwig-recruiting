@@ -4,7 +4,8 @@ import type { Applicant, Cycle, Snapshot } from './types';
 import { useApp } from '../app/store';
 
 interface AtpCtx {
-  api: AtpApi; snap: Snapshot; cycle: Cycle; busy: boolean;
+  /** Leads run the cycle; other exec only read and score. The database enforces the same rule. */
+  lead: boolean; api: AtpApi; snap: Snapshot; cycle: Cycle; busy: boolean;
   /** Run a server change, reload, and toast on failure. Resolves true on success. */
   run: (work: () => Promise<unknown>, done?: string) => Promise<boolean>;
   refresh: (cycleId?: string) => Promise<void>;

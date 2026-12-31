@@ -43,6 +43,8 @@ function Shell() {
   const allowed = items.some(i => i.id === page) || page === 'import' || page === 'workspace';
   const current = allowed ? page : 'overview';
   React.useEffect(() => { setNavOpen(false); }, [page, me.id]);
+  // Exec with applications waiting land on their list, unless the address already asks for a page.
+  React.useEffect(() => { if (me.role === 'exec' && !location.hash) supabaseApi.waiting(me.id).then(n => { if (n && !location.hash) go('applicants', { tab: 'score' }); }, () => {}); }, []);
   const nav = (
     <nav aria-label="Main">
       <ul className="nav">

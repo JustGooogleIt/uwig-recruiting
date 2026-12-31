@@ -13,10 +13,11 @@ type Overrides = Record<string, { up: boolean; reason: string }>;
 const drafts = new Map<string, { keep?: number; over: Overrides }>();   // survives switching tabs
 
 export function RankingTab() {
-  const { api, snap, cycle, run, busy, open, setTab } = useAtp(); const { toast } = useApp(); const name = useNames();
-  const current: Round = cycle.round === 'done' ? 'behavioral' : cycle.round;
+  const { api, snap, cycle, run, busy, open, setTab, lead } = useAtp(); const { toast } = useApp(); const name = useNames();
+  // Readers see a round's results only after it closes.
+  const last = cycle.round === 'done' ? 2 : ROUNDS.indexOf(cycle.round) - (lead ? 0 : 1), current: Round = ROUNDS[Math.max(0, last)];
   const [round, setRound] = React.useState<Round>(current);
-  const live = round === cycle.round, key = cycle.id + round;
+  const live = lead && round === cycle.round, key = cycle.id + round;
   const [keep, setKeepRaw] = React.useState<number | undefined>(drafts.get(key)?.keep), [over, setOverRaw] = React.useState<Overrides>(drafts.get(key)?.over ?? {});
   const [ask, setAsk] = React.useState<{ row: Row; up: boolean } | null>(null), [closing, setClosing] = React.useState(false), [undo, setUndo] = React.useState(false), [q, setQ] = React.useState('');
   const narrow = useMedia('(max-width: 760px)');
@@ -43,15 +44,16 @@ export function RankingTab() {
     const s = Object.fromEntries(rows.map(r => [r.applicant.id, { score: round2(r.overall!), rank: r.rank, reason: over[r.applicant.id]?.reason }]));
     if (await run(() => api.finalize(cycle.id, round, picked.map(r => r.applicant.id), s), round === 'behavioral' ? 'Class saved.' : `${plural(picked.length, 'applicant')} moved to the ${ROUND_LABEL[next].toLowerCase()}.`)) { drafts.delete(key); setTab('emails'); }
   };
+  if (last < 0) return <Empty title="Results open when this round closes" icon="clock">Until then only leads see the ranking, so it can't sway anyone still scoring.</Empty>;
   return <>
     <div className="toolbar">
       <div className="views" role="group" aria-label="Round">{ROUNDS.slice(0, ROUNDS.indexOf(current) + 1).map(r => <button key={r} className={`view ${round === r ? 'on' : ''}`} aria-pressed={round === r} onClick={() => setRound(r)}>{ROUND_LABEL[r]}</button>)}</div>
       <SearchInput value={q} onChange={setQ} placeholder="Find an applicant" />
-      {!live && cycle.round !== 'application' && ROUNDS[ROUNDS.indexOf(round) + 1] === (cycle.round === 'done' ? undefined : cycle.round) && <Button size="sm" icon="undo" onClick={() => setUndo(true)}>Undo this cut</Button>}
+      {lead && !live && cycle.round !== 'application' && ROUNDS[ROUNDS.indexOf(round) + 1] === (cycle.round === 'done' ? undefined : cycle.round) && <Button size="sm" icon="undo" onClick={() => setUndo(true)}>Undo this cut</Button>}
     </div>
     {!rows.length ? <Empty title="No complete scores yet" icon="clock">An applicant is ranked once everyone assigned to them has submitted.{waiting > 0 && ` ${plural(waiting, 'applicant is', 'applicants are')} waiting.`}</Empty> : <>
-      <section className="atp-cut" aria-label="Score distribution and cut line">
-        <Strip rows={rows} isIn={isIn} line={live ? lineScore : undefined} onOpen={open} />
+      <section className="atp-cut" aria-label="Scores and cut line">
+        <Dots rows={rows} isIn={isIn} line={live && n < rows.length ? lineScore : undefined} onOpen={open} onCut={live ? setKeep : undefined} />
         {live && <div className="atp-cut-controls">
           <label className="atp-slider"><span><strong>{picked.length}</strong> {round === 'behavioral' ? 'join the class' : 'advance'}</span>
             <input type="range" min={1} max={rows.length} value={n} onChange={e => setKeep(+e.target.value)} aria-valuetext={`Keep the top ${n} of ${rows.length}`} /><span className="muted">Cuts the bottom {swapPct}%</span></label>
@@ -97,14 +99,26 @@ function Track({ r, score, name }: { r: Row; score: number; name: (id: string) =
     <i className="t-span" style={{ left: x(lo), width: `calc(${x(hi)} - ${x(lo)})` }} />{r.reads.map(z => <i key={z.assignmentId} className="t-read" style={{ left: x(z.total) }} />)}<i className="t-mean" style={{ left: x(score) }} /></span>;
 }
 
-function Strip({ rows, isIn, line, onOpen }: { rows: Row[]; isIn: (id: string) => boolean; line?: number; onOpen: (id: string) => void }) {
-  const STEP = 0.25, bins = Array.from({ length: 37 }, (_, i) => ({ at: 1 + i * STEP, rows: [] as Row[] }));
-  for (const r of rows) bins[Math.max(0, Math.min(36, Math.round((r.overall! - 1) / STEP)))].rows.push(r);
-  const tall = Math.max(6, ...bins.map(b => b.rows.length));
-  return <div className="atp-strip" style={{ '--tall': tall } as React.CSSProperties}>
-    <div className="s-plot">{bins.map(b => <div key={b.at} className="s-bin">{b.rows.sort((a, z) => Number(isIn(z.applicant.id)) - Number(isIn(a.applicant.id))).map(r => <button key={r.applicant.id} tabIndex={-1} className={isIn(r.applicant.id) ? 'in' : ''} title={`${r.applicant.name}, ${fmt1(r.overall)}`} aria-label={`${r.applicant.name}, ${fmt1(r.overall)}`} onClick={() => onOpen(r.applicant.id)} />)}</div>)}
-      {line !== undefined && <span className="s-line" style={{ left: `${((line - 1 + STEP / 2) / (9 + STEP)) * 100}%` }}><b>{fmt1(line)}</b></span>}</div>
-    <div className="s-axis" aria-hidden="true">{Array.from({ length: 10 }, (_, i) => <span key={i} style={{ left: `${((i + STEP / 2) / (9 + STEP)) * 100}%` }}>{i + 1}</span>)}</div>
+const STEP = 0.25, BINS = 37;
+/** One dot per applicant. Drawn at the real pixel width so dots stay round; the cut line can be dragged. */
+function Dots({ rows, isIn, line, onOpen, onCut }: { rows: Row[]; isIn: (id: string) => boolean; line?: number; onOpen: (id: string) => void; onCut?: (keep: number) => void }) {
+  const box = React.useRef<HTMLDivElement>(null), svg = React.useRef<SVGSVGElement>(null), drag = React.useRef(false);
+  const [w, setW] = React.useState(900), [tip, setTip] = React.useState<{ x: number; y: number; r: Row } | null>(null);
+  React.useEffect(() => { const el = box.current; if (!el) return; const ro = new ResizeObserver(() => setW(Math.max(260, el.clientWidth))); ro.observe(el); return () => ro.disconnect(); }, []);
+  const bin = (v: number) => Math.max(0, Math.min(BINS - 1, Math.round((v - 1) / STEP))), cell = w / BINS, stacks = new Map<number, Row[]>();
+  for (const r of rows) stacks.set(bin(r.overall!), [...(stacks.get(bin(r.overall!)) ?? []), r]);
+  const tall = Math.max(1, ...[...stacks.values()].map(x => x.length)), rad = Math.min(6, cell * 0.38, 190 / tall / 2.3), gap = rad * 2.3, top = 34, base = top + Math.max(tall * gap, 90) + 4, H = base + 26;
+  const X = (b: number) => (b + 0.5) * cell, lx = line === undefined ? undefined : bin(line) * cell;
+  const move = (e: React.PointerEvent) => { if (!drag.current || !onCut) return; const b = Math.round((e.clientX - svg.current!.getBoundingClientRect().left) / cell); const keep = rows.filter(r => bin(r.overall!) >= b).length; onCut(Math.max(1, Math.min(rows.length, keep))); };
+  return <div ref={box} className="atp-dots" onPointerLeave={() => setTip(null)}>
+    <svg ref={svg} width={w} height={H} role="group" aria-label={`${rows.length} applicants by score`} onPointerMove={move} onPointerUp={() => { drag.current = false; }}>
+      {Array.from({ length: 10 }, (_, i) => <text key={i} className="d-num" x={X(i * 4)} y={H - 4} textAnchor="middle">{i + 1}</text>)}
+      <line className="d-base" x1={0} x2={w} y1={base} y2={base} />
+      {[...stacks].flatMap(([b, list]) => list.slice().sort((p, q) => Number(isIn(q.applicant.id)) - Number(isIn(p.applicant.id))).map((r, k) => { const cx = X(b), cy = base - 5 - rad - k * gap; return <circle key={r.applicant.id} className={isIn(r.applicant.id) ? 'in' : ''} cx={cx} cy={cy} r={rad} onPointerEnter={() => setTip({ x: cx, y: cy - rad, r })} onClick={() => onOpen(r.applicant.id)} />; }))}
+      {lx !== undefined && <g className="d-cut" onPointerDown={e => { drag.current = true; (e.target as Element).setPointerCapture?.(e.pointerId); e.preventDefault(); }}>
+        <line x1={lx} x2={lx} y1={22} y2={base} /><rect className="d-grab" x={lx - 14} y={0} width={28} height={base} /><rect className="d-tag" x={Math.max(0, Math.min(w - 48, lx - 24))} y={0} width={48} height={22} rx={11} /><text x={Math.max(24, Math.min(w - 24, lx))} y={15} textAnchor="middle">{fmt1(line)}</text></g>}
+    </svg>
+    {tip && !drag.current && <span className="d-tip" style={{ left: Math.max(70, Math.min(w - 70, tip.x)), top: tip.y }}><strong>{tip.r.applicant.name}</strong> {fmt1(tip.r.overall)}</span>}
   </div>;
 }
 

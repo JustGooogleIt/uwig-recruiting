@@ -45,13 +45,14 @@ function DemoResume({ a, detail }: { a: Applicant; detail: ApplicantDetail }) {
 }
 
 export function ScoreTab() {
-  const { snap, cycle } = useAtp(); const { me, tz } = useApp();
+  const { snap, cycle, lead, setTab } = useAtp(); const { me, tz } = useApp();
   const r = cycle.round, scoring = r !== 'done';
   const mine = React.useMemo(() => scoring ? readingOrder(me.id, snap.assignments.filter(a => a.reviewerId === me.id && a.round === r && !a.recused && snap.applicants.some(p => p.id === a.applicantId && p.outcome === 'active'))) : [], [snap, me.id, r, scoring]);
   const [cur, setCur] = React.useState<string | null>(null);
   const todo = mine.filter(a => !a.submittedAt), at = mine.find(a => a.id === cur) ?? todo[0] ?? null;
   if (!scoring) return <Empty title="Scoring is finished" icon="check">The class has been chosen. Scores are in Ranking.</Empty>;
-  if (!mine.length) return <Empty title={r === 'application' ? 'No reads assigned to you yet' : 'No interviews assigned to you yet'} icon="clock">They appear here once someone assigns {r === 'application' ? 'readers' : 'interviewers'} from Overview.</Empty>;
+  if (!cycle.released) return <Empty title={`Your ${r === 'application' ? 'reading' : 'interview'} list isn't out yet`} icon="clock" action={lead ? <Button onClick={() => setTab('overview')}>Go to overview</Button> : undefined}>{lead ? 'Plan the lists in Overview, then release them. Yours appears here with everyone else\'s.' : 'It appears here as soon as the lead releases it.'}</Empty>;
+  if (!mine.length) return <Empty title={r === 'application' ? 'No reads assigned to you yet' : 'No interviews assigned to you yet'} icon="clock">The lead hasn't given you anyone this round.</Empty>;
   const app = (a: Assignment) => snap.applicants.find(p => p.id === a.applicantId)!;
   const when = (p: Applicant) => r === 'technical' ? p.technicalAt : r === 'behavioral' ? p.behavioralAt : undefined;
   return <div className="atp-read">
@@ -61,7 +62,7 @@ export function ScoreTab() {
         <span className={`atp-dot ${a.submittedAt ? 'done' : ''}`}>{a.submittedAt && <Icon name="check" size={11} />}</span><span><span>{app(a).name}</span><small>{when(app(a)) ? fmtDateTime(when(app(a)), tz) : a.practice ? 'Everyone reads this one' : byline(app(a))}</small></span></button></li>)}</ol>
     </aside>
     {at ? <Reader key={at.id} asg={at} a={app(at)} round={r as Round} onNext={() => { const i = mine.findIndex(x => x.id === at.id), rest = [...mine.slice(i + 1), ...mine.slice(0, i)].find(x => !x.submittedAt); setCur(rest?.id ?? null); window.scrollTo({ top: 0 }); }} />
-      : <Empty title="You've scored everyone on your list" icon="check">Pick a name to look back at it. Rankings appear as your co-readers finish.</Empty>}
+      : <Empty title="You've scored everyone on your list" icon="check">Pick a name to look back at it. Results open when the lead closes the round.</Empty>}
   </div>;
 }
 

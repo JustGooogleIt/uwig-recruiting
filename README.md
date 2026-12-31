@@ -34,16 +34,19 @@ Members sign in with their UW Google account. Two ways in:
 
 Applicants open `/apply`, sign in with a UW account and submit answers plus a PDF résumé (3 MB, private `atp-resumes`
 bucket). They never get a member profile, so every other table stays closed to them. Exec run the cycle from
-**ATP Applicants**:
+**ATP Applicants**. **Leads** (chosen in Setup; whoever creates the cycle is the first) run every step below. Other exec
+are **readers**: they get their own list and, once a round closes, its results.
 
 1. **Setup**: dates, class size, readers, rubric, questions, booking link. Publish.
-2. After the deadline, **Overview → Assign readers**: two readers each, equal loads, pairs rotated.
+2. After the deadline, **Overview → Plan reading lists**: two readers each, equal loads, pairs rotated. Check or move
+   people, then **Release**. Readers see nothing before that.
 3. **My reads**: score each category 1–10 against written anchors.
 4. **Ranking**: move the cut line, override individuals with a reason, close the round. Repeat for technical and behavioral.
 5. **Emails**: copy the message and addresses, send from the club mailbox, mark as sent.
 
 Rules enforced in Postgres (`supabase/migrations/*_atp_admissions.sql`): nobody sees a co-reader's score until everyone
-assigned to that applicant has submitted; submitted scores lock at that point; rubrics lock once scoring starts; a round
+assigned to that applicant has submitted, and only leads can before the round closes; only leads can plan, release, cut,
+add or remove people, mark emails or change setup; submitted scores lock at that point; rubrics lock once scoring starts; a round
 can't close with scores missing; applicants can't see rounds, scores or decisions.
 
 A reader's score is the weighted average of the categories. An applicant's round score is the average of their readers.

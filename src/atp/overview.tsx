@@ -5,40 +5,57 @@ import { fmtDateTime } from '../domain/time';
 import { useAtp, useNames, plural } from './context';
 import { cycleOpen, planReads, rankRound, readerStats } from './scoring';
 import { DEFAULT_KEEP } from './defaults';
-import { ROUNDS, ROUND_LABEL } from './types';
+import { ROUNDS } from './types';
 import type { Round } from './types';
 import { pendingBatches } from './emails';
 
 export const applyLink = (demo?: boolean) => demo ? 'https://uwig-recruiting.vercel.app/apply' : `${location.origin}/apply`;
 
+/** Title, the five stages and the tabs. The stage bar is the one place that says where the cycle is. */
+export function StageHeader({ actions, children }: { actions?: React.ReactNode; children: React.ReactNode }) {
+  const { snap, cycle, lead } = useAtp();
+  const n = snap.applicants.length, reached = (r: Round) => snap.applicants.filter(a => ROUNDS.indexOf(a.round) >= ROUNDS.indexOf(r)).length;
+  const at = cycle.round === 'done' ? 4 : cycle.round === 'behavioral' ? 3 : cycle.round === 'technical' ? 2 : snap.assignments.length || cycle.released || (cycle.published && Date.now() > +new Date(cycle.closesAt)) ? 1 : 0;
+  // Before a round happens, show roughly how many people the default cuts would leave.
+  const t0 = at < 2 ? Math.max(cycle.targetSize, Math.round(n * DEFAULT_KEEP.application)) : reached('technical'), b0 = at < 3 ? Math.max(cycle.targetSize, Math.round(t0 * DEFAULT_KEEP.technical)) : reached('behavioral');
+  const asg = snap.assignments.filter(a => a.round === cycle.round && !a.recused), done = asg.filter(a => a.submittedAt).length, pct = asg.length ? Math.round(done / asg.length * 100) : 0;
+  const steps = [
+    { label: 'Applications', sub: n ? `${n} in` : 'None yet' },
+    { label: 'Reading', sub: at === 1 ? cycle.released ? `${pct}% done` : 'Not released' : at > 1 ? `${n} read` : 'Two readers each' },
+    { label: 'Technical', sub: at < 2 ? n ? `About ${t0}` : 'Interview' : `${t0} people` },
+    { label: 'Behavioral', sub: at < 3 ? n ? `About ${b0}` : 'Interview' : `${b0} people` },
+    { label: 'Class', sub: at === 4 ? `${snap.applicants.filter(a => a.outcome === 'accepted').length} chosen` : `${cycle.targetSize} places` }];
+  return <header className="atp-head">
+    <div className="atp-title"><h1>{cycle.name} ATP</h1>{!lead && <span className="muted">You're a reader this cycle</span>}<span className="spacer" />{actions}</div>
+    <ol className="atp-stages" aria-label="Stages">{steps.map((s, i) => <li key={s.label} className={i < at ? 'past' : i === at ? 'now' : ''} aria-current={i === at ? 'step' : undefined}>
+      <span className="g-bar"><i style={{ width: i < at || (i === at && (i === 0 || i === 4)) ? '100%' : i === at ? `${cycle.released ? Math.max(4, pct) : 4}%` : 0 }} /></span><strong>{s.label}</strong><small>{s.sub}</small></li>)}</ol>
+    {children}
+  </header>;
+}
+
 export function OverviewTab() {
   const { snap, cycle } = useAtp();
-  const reached = (r: Round) => snap.applicants.filter(a => ROUNDS.indexOf(a.round) >= ROUNDS.indexOf(r)).length;
-  const now = ROUNDS.indexOf(cycle.round as Round);
-  const steps = [
-    { label: 'Applied', n: snap.applicants.length, on: cycle.round === 'application', past: now !== 0 },
-    { label: 'Technical interview', n: cycle.round === 'application' ? undefined : reached('technical'), on: cycle.round === 'technical', past: now > 1 || now < 0 },
-    { label: 'Behavioral interview', n: now === 2 || cycle.round === 'done' ? reached('behavioral') : undefined, on: cycle.round === 'behavioral', past: now < 0 },
-    { label: 'ATP class', n: cycle.round === 'done' ? snap.applicants.filter(a => a.outcome === 'accepted').length : undefined, on: cycle.round === 'done', past: false },
-  ];
-  const max = Math.max(1, snap.applicants.length);
-  // Before a round happens, show roughly how many people the default cuts would leave.
-  const t0 = cycle.round === 'application' ? Math.max(cycle.targetSize, Math.round(snap.applicants.length * DEFAULT_KEEP.application)) : reached('technical');
-  const guess = [0, t0, Math.max(cycle.targetSize, Math.round(t0 * DEFAULT_KEEP.technical)), cycle.targetSize];
+  const planned = cycle.round !== 'done' && !cycle.released && snap.assignments.some(a => a.round === cycle.round && !a.recused);
   return <>
     <NextStep />
-    <ol className="atp-funnel" aria-label="Applicants at each stage">
-      {steps.map((s, i) => (
-        <li key={s.label} className={s.on ? 'on' : s.past ? 'past' : ''} aria-current={s.on ? 'step' : undefined}>
-          <span className={`f-bar ${s.n === undefined ? 'plan' : ''}`} style={{ height: `${Math.min(100, Math.max(6, ((s.n ?? guess[i]) / max) * 100))}%` }} />
-          <span className="f-n">{s.n ?? <span className="muted">{i === 3 ? '' : '~'}{snap.applicants.length ? guess[i] : i === 3 ? guess[i] : '–'}</span>}</span>
-          <span className="f-l">{s.label}{s.n === undefined ? i === 3 ? ' (goal)' : ' (planned)' : ''}</span>
-        </li>
-      ))}
-    </ol>
-    {cycle.round !== 'done' && <ReaderProgress round={cycle.round} />}
+    {planned && <Plan round={cycle.round as Round} />}
+    {cycle.released && cycle.round !== 'done' && <ReaderProgress round={cycle.round} />}
     {cycle.round === 'done' && <ClassList />}
   </>;
+}
+
+/** The lead checks who gets whom before anyone else can see it. */
+function Plan({ round }: { round: Round }) {
+  const { api, snap, cycle, run, busy, open } = useAtp(); const name = useNames();
+  const asg = snap.assignments.filter(a => a.round === round && !a.recused), app = new Map(snap.applicants.map(a => [a.id, a] as const));
+  const people = [...new Set([...cycle.reviewerIds, ...asg.map(a => a.reviewerId)])].map(id => ({ id, list: asg.filter(a => a.reviewerId === id).sort((a, b) => app.get(a.applicantId)!.name.localeCompare(app.get(b.applicantId)!.name)) }));
+  const partner = (a: { applicantId: string; reviewerId: string }) => { const o = asg.filter(x => x.applicantId === a.applicantId && x.reviewerId !== a.reviewerId).map(x => name(x.reviewerId).split(' ')[0]); return o.length > 2 ? 'everyone' : o.join(', '); };
+  return <Section title="Planned lists" id="atp-plan" aside={<Button size="sm" icon="refresh" disabled={busy} onClick={() => run(() => api.clearPlan(cycle.id), 'Plan cleared. Assign again to get a new mix.')}>Start over</Button>}>
+    <p className="muted small">Only leads can see this. Open a name to move an applicant, for example when a reader knows them.</p>
+    <div className="atp-plan">{people.map(p => <details key={p.id}><summary><span className="avatar" aria-hidden="true">{name(p.id).split(' ').map(x => x[0]).join('').slice(0, 2)}</span><strong>{name(p.id)}</strong><span className="muted">{plural(p.list.length, round === 'application' ? 'read' : 'interview')}</span></summary>
+      <ul>{p.list.map(a => <li key={a.id}><button className="row-open" onClick={() => open(a.applicantId)}>{app.get(a.applicantId)!.name}</button><small className="muted">with {partner(a)}</small>
+        <select className="input input-sm" aria-label={`Move ${app.get(a.applicantId)!.name}`} value="" disabled={busy} onChange={e => run(() => api.swap(a.id, e.target.value), `Moved to ${name(e.target.value)}.`)}><option value="">Move to…</option>{people.filter(x => !asg.some(y => y.applicantId === a.applicantId && y.reviewerId === x.id)).map(x => <option key={x.id} value={x.id}>{name(x.id)}</option>)}</select></li>)}</ul></details>)}</div>
+  </Section>;
 }
 
 function NextStep() {
@@ -49,6 +66,7 @@ function NextStep() {
   const asg = snap.assignments.filter(a => a.round === r && !a.recused && inRound.some(p => p.id === a.applicantId));
   const unassigned = inRound.filter(p => !asg.some(a => a.applicantId === p.id));
   const left = asg.filter(a => !a.submittedAt).length, mine = asg.filter(a => !a.submittedAt && a.reviewerId === me.id).length;
+  const planning = asg.length > 0 && !unassigned.length && !cycle.released;
   const emails = pendingBatches(snap), readers = cycle.reviewerIds.length;
   const copy = () => navigator.clipboard.writeText(applyLink(api.demo)).then(() => toast({ text: 'Application link copied.' }), () => toast({ text: applyLink(api.demo) }));
   let title: string, body: React.ReactNode, action: React.ReactNode = null;
@@ -75,12 +93,16 @@ function NextStep() {
     action = readers < 2 ? <Button variant="primary" onClick={() => setTab('setup')}>Choose readers</Button> : <Button variant="primary" disabled={busy} onClick={() => {
       const prior = new Map<string, Set<string>>();
       for (const a of snap.assignments) if (a.round !== r) prior.set(a.applicantId, (prior.get(a.applicantId) ?? new Set()).add(a.reviewerId));
-      run(() => api.assign(cycle.id, planReads(unassigned.map(a => a.id), cycle.reviewerIds, { practice: shared, prior })), app ? 'Readers assigned.' : 'Interviewers assigned.');
-    }}>{app ? 'Assign readers' : 'Assign interviewers'}</Button>;
+      run(() => api.assign(cycle.id, planReads(unassigned.map(a => a.id), cycle.reviewerIds, { practice: shared, prior })), 'Draft lists are ready to check.');
+    }}>{app ? 'Plan reading lists' : 'Plan interviews'}</Button>;
+  } else if (planning) {
+    const per = readers ? Math.round(asg.length / new Set(asg.map(a => a.reviewerId)).size) : 0;
+    title = `Ready to release: about ${per} each`; body = 'Check the lists below. Readers see nothing until you release.';
+    action = <Button variant="primary" icon="users" disabled={busy} onClick={() => run(() => api.release(cycle.id), 'Released. Readers can start now.')}>Release to {plural(new Set(asg.map(a => a.reviewerId)).size, 'reader')}</Button>;
   } else if (left) {
     const w = r === 'application' ? ['read', 'reads'] : ['interview score', 'interview scores'];
     title = mine ? `You have ${plural(mine, w[0], w[1])} left` : 'You\'re done. Waiting on other exec.';
-    body = `${plural(left, w[0], w[1])} left across the team. You'll see other people's scores for an applicant once everyone assigned has submitted.`;
+    body = `${plural(left, w[0], w[1])} left across the team. An applicant's scores unlock once both readers finish.`;
     action = mine ? <Button variant="primary" onClick={() => setTab('score')}>{r === 'application' ? 'Start reading' : 'Score interviews'}</Button> : null;
   } else {
     title = 'All scores are in'; body = r === 'behavioral' ? `Choose the final ${cycle.targetSize}.` : 'Review the ranking and set the cut line.';
@@ -93,13 +115,15 @@ function NextStep() {
 }
 
 function ReaderProgress({ round }: { round: Round }) {
-  const { api, snap, cycle, run, busy } = useAtp(); const name = useNames();
+  const { api, snap, cycle, run, busy } = useAtp(); const name = useNames(); const { toast } = useApp();
   const stats = readerStats(snap, round).sort((a, b) => a.done / a.assigned - b.done / b.assigned);
   if (!stats.length) return null;
+  const todo = stats.filter(x => x.done < x.assigned);
+  const note = `Your ${cycle.name} ATP ${round === 'application' ? 'applications' : 'interview scores'} are ready: ${api.demo ? 'https://uwig-recruiting.vercel.app' : location.origin}/#applicants\n\n${todo.length ? 'Still to do:\n' + todo.map(x => `${name(x.reviewerId)}: ${x.assigned - x.done} left`).join('\n') : 'Everyone is finished. Thank you!'}`;
   const outliers = stats.filter(s => s.done >= 8 && Math.abs(s.effect ?? 0) >= 0.75);
   const rows = rankRound(snap, round).filter(r => r.applicant.outcome === 'active' && r.gap >= 2.5).length;
   return (
-    <Section title={round === 'application' ? 'Readers' : 'Interviewers'} aside={<span className="muted small">{ROUND_LABEL[round]}</span>} id="atp-readers">
+    <Section title={round === 'application' ? 'Readers' : 'Interviewers'} aside={<Button size="sm" icon="file" onClick={() => navigator.clipboard.writeText(note).then(() => toast({ text: 'Message copied. Paste it in Teams.' }), () => toast({ text: 'Your browser blocked copying.', tone: 'error' }))}>Copy Teams reminder</Button>} id="atp-readers">
       <div className="table-wrap"><table className="table atp-readers">
         <thead><tr><th>Exec</th><th>Finished</th><th className="num">Average given</th><th>Compared with co-readers</th><th><span className="sr-only">Actions</span></th></tr></thead>
         <tbody>{stats.map(s => {

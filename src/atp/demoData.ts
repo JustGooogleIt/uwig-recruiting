@@ -6,8 +6,8 @@ import { planReads, rankRound, round2 } from './scoring';
 import { ROUNDS } from './types';
 import type { Applicant, ApplicantDetail, Assignment, Cycle, Round, Snapshot } from './types';
 
-export type DemoStage = 'open' | 'reading' | 'cut' | 'interviews' | 'final';
-export const DEMO_STAGES: { id: DemoStage; label: string }[] = [{ id: 'open', label: 'Applications open' }, { id: 'reading', label: 'Reading' }, { id: 'cut', label: 'First cut' }, { id: 'interviews', label: 'Technical interviews' }, { id: 'final', label: 'Final 20' }];
+export type DemoStage = 'open' | 'plan' | 'reading' | 'cut' | 'interviews' | 'final';
+export const DEMO_STAGES: { id: DemoStage; label: string }[] = [{ id: 'open', label: 'Applications open' }, { id: 'plan', label: 'Assign readers' }, { id: 'reading', label: 'Reading' }, { id: 'cut', label: 'First cut' }, { id: 'interviews', label: 'Technical interviews' }, { id: 'final', label: 'Final 20' }];
 const FIRST = 'Maya Ethan Priya Lucas Sofia Daniel Hana Omar Chloe Marcus Leila Kenji Nora Andre Mei Tomas Zara Eli Ines Ravi Tessa Jonah Amara Felix Yuna Caleb Rosa Dmitri Aisha Owen Linh Mateo Greta Samir Ivy Noah Farah Hugo Keiko Miles'.split(' ');
 const LAST = 'Okafor Lindqvist Tran Moreno Haddad Kowalski Nakamura Bennett Castillo Iyer Fischer Osei Park Delgado Novak Ahmed Larsen Quinn Rossi Chandra Walsh Mbeki Sato Pereira Volkov Hughes Nguyen Farouk Jensen Reyes Banerjee Clarke Zhou Marino Abbott Khalil Sorensen Vega Choi Dunn'.split(' ');
 const MAJORS = ['Finance', 'Economics', 'Computer Science', 'Accounting', 'Informatics', 'Mathematics', 'Pre-business', 'Statistics', 'Mechanical Engineering', 'Political Science', 'Undeclared'];
@@ -27,7 +27,7 @@ const BIAS = [0, -1.5, 0.3, 0.1, 1.0, 0];
 
 function make(stage: DemoStage): { s: Snapshot; details: Map<string, ApplicantDetail>; hidden: Snapshot['scores'] } {
   const R = rng(2027), day = 86400000, now = Date.now(), iso = (d: number) => new Date(now + d * day).toISOString(), g = () => (R.next() + R.next() + R.next() + R.next() - 2) * 1.7;
-  const cycle: Cycle = { id: 'c1', name: 'Winter 2027', opensAt: iso(-9), closesAt: iso(stage === 'open' ? 2 : -0.2), published: true, round: 'application', targetSize: 20, reviewerIds: DEMO_EXEC.map(e => e.id), questions: DEFAULT_QUESTIONS, rubric: DEFAULT_RUBRIC, roundWeights: { application: 1, technical: 1, behavioral: 1 }, adjustReaders: false, bookingUrl: 'https://example.com/uwig-interviews', emails: {}, createdAt: iso(-10) };
+  const cycle: Cycle = { id: 'c1', name: 'Winter 2027', opensAt: iso(-9), closesAt: iso(stage === 'open' ? 2 : -0.2), published: true, round: 'application', targetSize: 20, leadIds: ['e1'], released: !['open', 'plan'].includes(stage), reviewerIds: DEMO_EXEC.map(e => e.id), questions: DEFAULT_QUESTIONS, rubric: DEFAULT_RUBRIC, roundWeights: { application: 1, technical: 1, behavioral: 1 }, adjustReaders: false, bookingUrl: 'https://example.com/uwig-interviews', emails: {}, createdAt: iso(-10) };
   const details = new Map<string, ApplicantDetail>(), q = new Map<string, Record<string, number>>(), used = new Set<string>();
   const count = stage === 'open' ? 83 : 120, applicants: Applicant[] = [];
   while (applicants.length < count) {
@@ -45,7 +45,7 @@ function make(stage: DemoStage): { s: Snapshot; details: Map<string, ApplicantDe
   const cut = (r: Round, keep: number) => { const rows = rankRound(s, r), next = ROUNDS[ROUNDS.indexOf(r) + 1];
     rows.forEach((x, i) => { const yes = i < keep; s.decisions.push({ id: 'd' + n++, applicantId: x.applicant.id, round: r, decision: yes ? 'advance' : 'reject', score: round2(x.overall!), rank: x.rank, decidedBy: 'e1', createdAt: iso(-0.05), notifiedAt: iso(-0.04) }); if (yes) x.applicant.round = next; else x.applicant.outcome = 'rejected'; }); cycle.round = next; };
   const all = (r: Round) => s.assignments.filter(a => a.round === r);
-  if (stage !== 'open') { assign('application', stage === 'reading' ? 3 : 0); const list = all('application'); if (stage === 'reading') { const pace = [0.45, 0.8, 0.6, 1, 0.35, 0.7]; for (const e of DEMO_EXEC) { const m = list.filter(a => a.reviewerId === e.id); m.slice(0, Math.round(m.length * pace[+e.id.slice(1) - 1])).forEach(score); } } else list.forEach(score); }
+  if (stage !== 'open' && stage !== 'plan') { assign('application', stage === 'reading' ? 3 : 0); const list = all('application'); if (stage === 'reading') { const pace = [0.45, 0.8, 0.6, 1, 0.35, 0.7]; for (const e of DEMO_EXEC) { const m = list.filter(a => a.reviewerId === e.id); m.slice(0, Math.round(m.length * pace[+e.id.slice(1) - 1])).forEach(score); } } else list.forEach(score); }
   const slots = (key: 'technicalAt' | 'behavioralAt') => { let i = 0; const d0 = new Date(now + 2 * day); d0.setHours(16, 0, 0, 0); for (const a of applicants) if (a.outcome === 'active') { a[key] = new Date(+d0 + Math.floor(i / 24) * day + Math.floor((i % 24) / 3) * 1500000).toISOString(); i++; } };
   if (stage === 'interviews' || stage === 'final') { cut('application', 48); assign('technical', 0); slots('technicalAt'); const l = all('technical'); (stage === 'final' ? l : l.filter((a, i) => i % 3 === 0 && a.reviewerId !== 'e1')).forEach(score); }
   if (stage === 'final') { cut('technical', 31); assign('behavioral', 0); slots('behavioralAt'); all('behavioral').forEach(score); }
@@ -53,30 +53,32 @@ function make(stage: DemoStage): { s: Snapshot; details: Map<string, ApplicantDe
 }
 
 const wait = () => new Promise(r => setTimeout(r, 120));
-export function demoApi(stage: DemoStage, meId: string): AtpApi {
+/** One shared cycle, seen as different people: call the result with a member id. */
+export function demoStore(stage: DemoStage): (meId: string) => AtpApi {
   const { s, details, hidden } = make(stage); let n = 0;
   const find = (id: string) => s.assignments.find(a => a.id === id)!, live = (app: string, r: Round) => s.assignments.filter(a => a.applicantId === app && a.round === r && !a.recused);
   const least = (app: string, r: Round) => { const used = new Set(s.assignments.filter(a => a.applicantId === app && a.round === r).map(a => a.reviewerId)); const load = (e: string) => s.assignments.filter(a => a.round === r && a.reviewerId === e && !a.recused).length; const p = s.cycle!.reviewerIds.filter(e => !used.has(e)).sort((a, b) => load(a) - load(b))[0]; if (!p) throw new Error('Every reader has already scored this applicant.'); return p; };
   const add = (app: string, r: Round) => s.assignments.push({ id: 'n' + n++, applicantId: app, round: r, reviewerId: least(app, r), practice: false, recused: false });
-  return {
+  return meId => ({
     demo: true,
     async load() { await wait(); if (!s.cycle) return { cycles: [], applicants: [], assignments: [], scores: [], decisions: [] };
       // Same rule as the database: other people's scores stay hidden until everyone on that applicant has finished.
-      const open = (id: string) => { const a = find(id); return a.reviewerId === meId || live(a.applicantId, a.round).every(x => x.submittedAt); };
-      return JSON.parse(JSON.stringify({ ...s, cycles: [s.cycle], scores: hidden.filter(x => open(x.assignmentId)) })); },
+      const c = s.cycle, lead = c.leadIds.includes(meId), open = (id: string) => { const a = find(id); return !!a && (a.reviewerId === meId || ((lead || a.round !== c.round) && live(a.applicantId, a.round).every(x => x.submittedAt))); };
+      return JSON.parse(JSON.stringify({ ...s, cycles: [c], assignments: s.assignments.filter(a => lead || c.released || a.round !== c.round), scores: hidden.filter(x => open(x.assignmentId)) })); },
     async detail(id) { await wait(); return details.get(id)!; }, async resumeLink() { return 'demo'; },
-    async createCycle(c) { s.cycle = { ...c, id: 'c2', round: 'application', published: false, createdAt: new Date().toISOString() } as Cycle; s.applicants.length = 0; s.assignments.length = 0; s.decisions.length = 0; return 'c2'; },
+    async createCycle(c) { s.cycle = { ...c, id: 'c2', round: 'application', published: false, released: false, createdAt: new Date().toISOString() } as Cycle; s.applicants.length = 0; s.assignments.length = 0; s.decisions.length = 0; return 'c2'; },
     async updateCycle(_i, c) { Object.assign(s.cycle!, c); }, async deleteCycle() { s.cycle = undefined; },
     async importRows() { throw new Error('Importing is turned off in the demo.'); },
     async assign(_c, pairs) { const r = s.cycle!.round as Round; for (const p of pairs) s.assignments.push({ id: 'n' + n++, ...p, round: r, recused: false }); },
+    async swap(id, to) { find(id).reviewerId = to; }, async clearPlan() { s.assignments = s.assignments.filter(a => a.round !== s.cycle!.round); }, async release() { s.cycle!.released = true; },
     async saveScore(id, scores, note, submit) { const row = hidden.find(x => x.assignmentId === id); if (row) { row.scores = { ...scores }; row.note = note; } else hidden.push({ assignmentId: id, scores: { ...scores }, note }); if (submit) find(id).submittedAt = new Date().toISOString(); },
     async reassign(id) { const a = find(id); add(a.applicantId, a.round); a.recused = true; },
     async addReader(app) { add(app, s.cycle!.round as Round); },
-    async finalize(_c, r, adv, snap) { const last = r === 'behavioral', next = ROUNDS[ROUNDS.indexOf(r) + 1]; for (const a of s.applicants) if (a.outcome === 'active' && a.round === r) { const yes = adv.includes(a.id); s.decisions.push({ id: 'd' + n++ + r, applicantId: a.id, round: r, decision: yes ? last ? 'accept' : 'advance' : 'reject', ...snap[a.id], decidedBy: meId, createdAt: new Date().toISOString() }); if (!yes) a.outcome = 'rejected'; else if (last) a.outcome = 'accepted'; else a.round = next; } s.cycle!.round = last ? 'done' : next; },
+    async finalize(_c, r, adv, snap) { const last = r === 'behavioral', next = ROUNDS[ROUNDS.indexOf(r) + 1]; for (const a of s.applicants) if (a.outcome === 'active' && a.round === r) { const yes = adv.includes(a.id); s.decisions.push({ id: 'd' + n++ + r, applicantId: a.id, round: r, decision: yes ? last ? 'accept' : 'advance' : 'reject', ...snap[a.id], decidedBy: meId, createdAt: new Date().toISOString() }); if (!yes) a.outcome = 'rejected'; else if (last) a.outcome = 'accepted'; else a.round = next; } s.cycle!.round = last ? 'done' : next; s.cycle!.released = false; },
     async reopen() { const c = s.cycle!, prev: Round = c.round === 'done' ? 'behavioral' : ROUNDS[ROUNDS.indexOf(c.round) - 1]; if (s.decisions.some(d => d.round === prev && d.notifiedAt)) throw new Error('Applicants have been emailed about this cut, so it can\'t be undone.');
-      s.assignments = s.assignments.filter(a => a.round !== c.round); for (const a of s.applicants) { if (a.round === c.round) a.round = prev; if (a.round === prev && (a.outcome === 'rejected' || a.outcome === 'accepted')) a.outcome = 'active'; } s.decisions = s.decisions.filter(d => d.round !== prev); c.round = prev; },
+      s.assignments = s.assignments.filter(a => a.round !== c.round); for (const a of s.applicants) { if (a.round === c.round) a.round = prev; if (a.round === prev && (a.outcome === 'rejected' || a.outcome === 'accepted')) a.outcome = 'active'; } s.decisions = s.decisions.filter(d => d.round !== prev); c.round = prev; c.released = true; },
     async setOutcome(id, o, why) { const a = s.applicants.find(x => x.id === id)!; a.outcome = o; s.decisions.push({ id: 'd' + n++, applicantId: id, round: a.round, decision: o === 'withdrawn' ? 'withdraw' : o === 'active' ? 'reinstate' : 'accept', reason: why || undefined, decidedBy: meId, createdAt: new Date().toISOString() }); },
     async setInterview(id, r, at) { s.applicants.find(x => x.id === id)![`${r}At`] = at ?? undefined; },
     async markNotified(ids) { for (const d of s.decisions) if (ids.includes(d.id)) d.notifiedAt = new Date().toISOString(); },
-  };
+  });
 }
